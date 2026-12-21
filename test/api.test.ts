@@ -11,7 +11,8 @@ if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test')) {
   throw new Error('Integration tests require DATABASE_URL pointing to a database ending in _test.');
 }
 const db = connectDatabase(databaseUrl);
-const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes'));
+const asOf = new Date('2029-12-31T21:00:30Z');
+const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
 const base = '/api/v1';
 const fixturePassword = 'LocalIntegrationPassword123';
 const runId = randomUUID();
@@ -41,7 +42,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await db.$disconnect();
+  try {
+    await db.reservation.deleteMany({ where: { apartmentId: { in: apartments } } });
+  } finally {
+    await db.$disconnect();
+  }
 });
 
 describe('health and role-based access', () => {
@@ -155,7 +160,7 @@ describe('iOS compatibility and resource coverage', () => {
     ['deliveries', { company: 'Correios', trackingNumber: 'AB123', receivedAt: now, recipientName: 'Marina', packageType: 'Box' }],
     ['payments', { referenceMonth: '2030-01', amount: 550.10, dueDate: now, paymentMethod: 'pix' }],
     ['maintenance', { category: 'common_area', title: 'Gate', requestDescription: 'Gate jammed', priority: 'high', requesterName: 'Marina' }],
-    ['reservations', { area: 'party_room', date: '2030-01-01', startTime: '15:00', endTime: '17:00', reservationCode: 'P100', fee: 150, numberOfPeople: 5, residentName: 'Marina' }],
+    ['reservations', { area: 'party_room', date: '2030-01-01', startTime: '15:00', endTime: '17:00', numberOfPeople: 5, residentName: 'Marina' }],
     ['household-members', { name: 'Lucas', relationship: 'Sibling' }],
     ['pets', { name: 'Pipoca', species: 'Dog' }],
     ['vehicles', { licensePlate: 'ABC123', model: 'Hatch', color: 'Blue' }],
@@ -272,7 +277,7 @@ describe('shared backend rules', () => {
         { ...reservation, apartmentId: apartments[1], status: 'confirmed', startTime: '11:00', endTime: '12:00' },
         { ...reservation, apartmentId: apartments[1], status: 'cancelled', startTime: '13:00', endTime: '14:00' },
         { ...reservation, apartmentId: apartments[1], status: 'completed', startTime: '14:00', endTime: '15:00' },
-        { ...reservation, apartmentId: apartments[1], status: 'confirmed', startTime: '09:00', endTime: '10:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'cancelled', startTime: '09:00', endTime: '10:00' },
         { ...reservation, apartmentId: apartments[1], status: 'confirmed', area: 'gym', startTime: '15:00', endTime: '16:00' },
         { ...reservation, apartmentId: apartments[1], status: 'confirmed', date: new Date('2034-04-18'), startTime: '16:00', endTime: '17:00' },
       ],
@@ -307,5 +312,153 @@ describe('shared backend rules', () => {
     expect(byNumber.body.map((row: { id: string }) => row.id)).toEqual([apartments[1]]);
     const byResident = await api.get(path).set('Authorization', administrator).query({ q: residentName.toUpperCase() }).expect(200);
     expect(byResident.body.map((row: { id: string }) => row.id)).toEqual([apartments[0]]);
+  });
+});
+
+describe('reservation authority', () => {
+  const path = base + '/reservations';
+  const resident = use.bind(null, 'resident');
+  const staff = use.bind(null, 'staff');
+  const manager = use.bind(null, 'administrator');
+  const booking = { area: 'meeting_room', date: '2030-01-03', startTime: '09:15', endTime: '10:20' };
+
+  it('publishes the authenticated catalog and the opt-in availability envelope', async () => {
+    await api.get(base + '/reservation-areas').expect(401);
+    const catalog = await api.get(base + '/reservation-areas').set('Authorization', resident()).expect(200);
+    expect(catalog.body).toHaveLength(7);
+    expect(catalog.body).toContainEqual({
+      id: 'meeting_room', label: 'Meeting Room', openingWindows: [{ opensAt: '08:00', closesAt: '20:00' }],
+      capacity: 10, feeMinor: 5000, currency: 'BRL', slotMinutes: 30, bookable: true, defaultPartySize: 1,
+    });
+    await api.get(path + '/availability').set('Authorization', resident()).query({
+      area: 'pool', date: '2034-04-17', version: '2',
+    }).expect(200, {
+      area: 'pool', date: '2034-04-17', timeZone: 'America/Sao_Paulo', asOf: asOf.toISOString(),
+      openingWindows: [{ opensAt: '06:00', closesAt: '22:00' }],
+      bookedSlots: [{ startTime: '09:00', endTime: '10:00' }, { startTime: '11:00', endTime: '12:00' }],
+    });
+  });
+
+  it('validates all roles and derives the default party size, status, fee and booking code', async () => {
+    const invalid = [
+      [{ area: 'unknown' }, 'RESERVATION_INVALID_AREA'],
+      [{ date: '0000-01-01' }, 'RESERVATION_INVALID_REQUEST'],
+      [{ startTime: '07:59' }, 'RESERVATION_OUTSIDE_HOURS'],
+      [{ endTime: '20:01' }, 'RESERVATION_OUTSIDE_HOURS'],
+      [{ endTime: booking.startTime }, 'RESERVATION_INVALID_INTERVAL'],
+      [{ numberOfPeople: 11 }, 'RESERVATION_CAPACITY_EXCEEDED'],
+      [{ numberOfPeople: 0 }, 'RESERVATION_INVALID_REQUEST'],
+      [{ fee: 0 }, 'RESERVATION_INVALID_REQUEST'],
+      [{ reservationCode: 'client-code' }, 'RESERVATION_INVALID_REQUEST'],
+      [{ status: 'confirmed' }, 'RESERVATION_INVALID_REQUEST'],
+    ] as const;
+    for (const [changes, code] of invalid) {
+      const failure = await api.post(path).set('Authorization', manager()).send({
+        ...booking, apartmentId: apartments[1], ...changes,
+      }).expect(400);
+      expect(failure.body.code).toBe(code);
+    }
+    const created = await api.post(path).set('Authorization', staff()).send({
+      ...booking, apartmentId: apartments[1], startTime: '18:43', endTime: '20:00',
+    }).expect(201);
+    expect(created.body).toMatchObject({
+      status: 'pending', numberOfPeople: 1, residentName: 'staff', fee: 50, feeMinor: 5000, currency: 'BRL',
+      allowedActions: ['cancel', 'confirm'], reservationCode: expect.stringMatching(/^[a-f0-9-]{36}$/),
+    });
+    const item = path + '/' + created.body.id;
+    await api.get(item).set('Authorization', resident()).expect(404);
+    await api.patch(item).set('Authorization', resident()).send({ status: 'cancelled' }).expect(404);
+    await api.delete(item).set('Authorization', resident()).expect(403);
+    const failure = await api.patch(item).set('Authorization', staff()).send({ numberOfPeople: 11 }).expect(400);
+    expect(failure.body.code).toBe('RESERVATION_CAPACITY_EXCEEDED');
+    const moved = await api.patch(item).set('Authorization', staff()).send({ area: 'coworking' }).expect(200);
+    expect(moved.body).toMatchObject({ fee: 0, feeMinor: 0, reservationCode: created.body.reservationCode });
+  });
+
+  it('allows adjacent bookings and rejects concurrent collisions and conflicting moves across apartments', async () => {
+    const attempts = await Promise.all(apartments.map((apartmentId) =>
+      api.post(path).set('Authorization', staff()).send({ ...booking, apartmentId }),
+    ));
+    expect(attempts.map(({ status }) => status).sort()).toEqual([201, 409]);
+    expect(attempts.find(({ status }) => status === 409)?.body.code).toBe('RESERVATION_OVERLAP');
+    const first = attempts.find(({ status }) => status === 201)!.body;
+    const adjacent = await api.post(path).set('Authorization', staff()).send({
+      ...booking, apartmentId: apartments[1], startTime: booking.endTime, endTime: '11:45',
+    }).expect(201);
+    const firstPath = path + '/' + first.id;
+    const sameRow = await Promise.all([1, 2].map(() =>
+      api.patch(firstPath).set('Authorization', staff()).send({ status: 'confirmed' }),
+    ));
+    expect(sameRow.map(({ status }) => status).sort()).toEqual([200, 409]);
+    expect(sameRow.find(({ status }) => status === 409)?.body.code).toBe('RESERVATION_INVALID_TRANSITION');
+    const rejected = await api.patch(path + '/' + adjacent.body.id).set('Authorization', staff()).send({
+      startTime: '10:19', status: 'confirmed',
+    }).expect(409);
+    expect(rejected.body.code).toBe('RESERVATION_OVERLAP');
+    const unchanged = await api.get(path + '/' + adjacent.body.id).set('Authorization', staff()).expect(200);
+    expect(unchanged.body).toMatchObject({ startTime: booking.endTime, status: 'pending' });
+    await api.patch(firstPath).set('Authorization', staff()).send({ status: 'cancelled' }).expect(200);
+    await api.patch(path + '/' + adjacent.body.id).set('Authorization', staff()).send({
+      startTime: '10:19', status: 'confirmed',
+    }).expect(200);
+    await api.delete(firstPath).set('Authorization', staff()).expect(204);
+    await api.delete(path + '/' + adjacent.body.id).set('Authorization', staff()).expect(204);
+  });
+
+  it('uses the condo-local date and clock for validation, allowed actions, and segment ordering', async () => {
+    const settings = base + '/condo/settings';
+    await api.put(settings).set('Authorization', manager()).send({ name: 'CondoHub', timeZone: 'Asia/Tokyo' }).expect(200);
+    try {
+      const area = 'pool';
+      const date = '2030-01-01';
+      const past = await api.post(path).set('Authorization', resident()).send({
+        area, date, startTime: '06:00', endTime: '06:15',
+      }).expect(400);
+      expect(past.body.code).toBe('RESERVATION_START_IN_PAST');
+      const existing = {
+        area, date: new Date(date), fee: 0, reservationCode: runId, numberOfPeople: 1, residentName: 'Marina',
+        apartmentId: apartments[0],
+      } as const;
+      const [ended, ongoing, cancelled] = await Promise.all([
+        db.reservation.create({ data: { ...existing, date: new Date('2029-12-31'), startTime: '20:00', endTime: '21:00' } }),
+        db.reservation.create({ data: { ...existing, startTime: '06:00', endTime: '06:01' } }),
+        db.reservation.create({ data: { ...existing, status: 'cancelled', startTime: '06:04', endTime: '06:05' } }),
+      ]);
+      const future = await api.post(path).set('Authorization', resident()).send({
+        area, date, startTime: '06:01', endTime: '06:04',
+      }).expect(201);
+      expect(future.body).toMatchObject({
+        date, startsAt: '2029-12-31T21:01:00.000Z', endsAt: '2029-12-31T21:04:00.000Z',
+        timeZone: 'Asia/Tokyo', allowedActions: ['cancel'],
+      });
+      const upcoming = await api.get(path).query({ segment: 'upcoming', limit: 2 }).set('Authorization', resident()).expect(200);
+      expect(upcoming.body.map(({ id }: { id: string }) => id)).toEqual([ongoing.id, future.body.id]);
+      const history = await api.get(path).query({ segment: 'history' }).set('Authorization', resident()).expect(200);
+      expect(history.body.map(({ id }: { id: string }) => id)).toEqual([cancelled.id, ended.id]);
+      const forbidden = await api.patch(path + '/' + future.body.id).set('Authorization', resident()).send({ status: 'confirmed' }).expect(403);
+      expect(forbidden.body.code).toBe('RESERVATION_FORBIDDEN');
+      const expired = await api.patch(path + '/' + ended.id).set('Authorization', resident()).send({ status: 'cancelled' }).expect(409);
+      expect(expired.body.code).toBe('RESERVATION_INVALID_TRANSITION');
+      const cancelOngoing = await api.patch(path + '/' + ongoing.id).set('Authorization', resident()).send({ status: 'cancelled' }).expect(200);
+      expect(cancelOngoing.body.allowedActions).toEqual([]);
+      await api.patch(path + '/' + ongoing.id).set('Authorization', staff()).send({ status: 'confirmed' }).expect(409);
+    } finally {
+      await api.put(settings).set('Authorization', manager()).send({ name: 'CondoHub', timeZone: 'America/Sao_Paulo' }).expect(200);
+    }
+  });
+
+  it('uses compact offset settings as hours and minutes', async () => {
+    const settings = base + '/condo/settings';
+    await api.put(settings).set('Authorization', manager()).send({ name: 'CondoHub', timeZone: '+0530' }).expect(200);
+    try {
+      const created = await api.post(path).set('Authorization', resident()).send({
+        area: 'gym', date: '2030-01-04', startTime: '05:00', endTime: '05:30',
+      }).expect(201);
+      expect(created.body).toMatchObject({
+        timeZone: '+0530', startsAt: '2030-01-03T23:30:00.000Z', endsAt: '2030-01-04T00:00:00.000Z',
+      });
+    } finally {
+      await api.put(settings).set('Authorization', manager()).send({ name: 'CondoHub', timeZone: 'America/Sao_Paulo' }).expect(200);
+    }
   });
 });
