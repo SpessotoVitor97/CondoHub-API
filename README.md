@@ -30,6 +30,8 @@ curl -fsS 'http://localhost:8080/api/v1/visitors?view=ios' \
 
 Set `TOKEN` to the login response's `accessToken`. Bearer tokens expire after one hour. Accounts are provisioned by administrators; there is no public signup. Outside Compose, export `DATABASE_URL` and a random `JWT_SECRET` of at least 32 bytes before running `npm ci`, `npm run db:migrate`, and `npm run dev` with Node 24. Run `npm run db:seed` separately with `DEMO_PASSWORD` only against a development database.
 
+Outside Compose, the server binds to `127.0.0.1:8080` by default; set `HOST` and `PORT` to override it. Compose sets `HOST=0.0.0.0` inside the container but still publishes the port only on the host's loopback interface.
+
 ## Endpoints
 
 Except `GET /health`, every path starts with `/api/v1`. Only health and login are public. Collection responses are bare JSON arrays and accept `limit` (default 50, max 100) and `offset`; unit-scoped collections also accept an `apartmentId` filter. CRUD means `GET/POST /collection` and `GET/PATCH/DELETE /collection/:id`. Staff and administrators supply an `apartmentId` for unit-scoped writes; resident writes infer it from the authenticated account and reject explicit overrides. A resident requesting another unit's record gets 404.
