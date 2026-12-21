@@ -65,8 +65,7 @@ function forbidden() {
 
 async function getContext(db: Db, now: () => Date): Promise<Context> {
   const settings = await db.condoSettings.findUnique({ where: { id: 1 }, select: { timeZone: true } });
-  if (!settings) throw new HttpError(409, 'Condo time zone is not configured', 'RESERVATION_TIME_ZONE_REQUIRED');
-  return { timeZone: normalizeNamedTimeZone(settings.timeZone), asOf: now() };
+  return { timeZone: normalizeNamedTimeZone(settings?.timeZone ?? 'America/Sao_Paulo'), asOf: now() };
 }
 
 function scope(user: Principal, apartmentId?: string) {

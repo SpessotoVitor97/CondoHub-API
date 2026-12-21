@@ -474,6 +474,31 @@ describe('reservation authority', () => {
     }
   });
 
+  it('uses the seeded time zone for reservation reads and writes before settings exist', async () => {
+    const settings = await db.condoSettings.delete({ where: { id: 1 } });
+    const slot = { area: 'gym', date: '2029-12-31', startTime: '18:01', endTime: '18:30' };
+    const timeZone = 'America/Sao_Paulo';
+    let item: string | undefined;
+    try {
+      const past = await api.post(path).set('Authorization', resident()).send({ ...slot, startTime: '18:00' }).expect(400);
+      expect(past.body.code).toBe('RESERVATION_START_IN_PAST');
+      const created = await api.post(path).set('Authorization', resident()).send(slot).expect(201);
+      item = path + '/' + created.body.id;
+      expect(created.body).toMatchObject({ timeZone, startsAt: '2029-12-31T21:01:00.000Z' });
+      const updated = await api.patch(item).set('Authorization', staff()).send({ startTime: '18:02' }).expect(200);
+      expect(updated.body).toMatchObject({ timeZone, startsAt: '2029-12-31T21:02:00.000Z' });
+      await api.get(item).set('Authorization', resident()).expect(200);
+      const upcoming = await api.get(path).set('Authorization', resident()).query({ segment: 'upcoming' }).expect(200);
+      expect(upcoming.body).toContainEqual(expect.objectContaining({ id: created.body.id, timeZone }));
+      const availability = await api.get(path + '/availability').set('Authorization', resident())
+        .query({ area: slot.area, date: slot.date, version: '2' }).expect(200);
+      expect(availability.body).toMatchObject({ timeZone, bookedSlots: [{ startTime: '18:02', endTime: slot.endTime }] });
+    } finally {
+      await db.condoSettings.create({ data: settings });
+      if (item) await api.delete(item).set('Authorization', staff()).expect(204);
+    }
+  });
+
   it('uses region rules for existing and newly configured time zone aliases', async () => {
     const settings = base + '/condo/settings';
     const values = { name: 'CondoHub', timeZone: 'CET' };
