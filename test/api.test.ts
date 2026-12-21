@@ -109,6 +109,7 @@ describe('health and role-based access', () => {
     await api.post(base + '/visitors').set('Authorization', use('resident')).send({ ...visitor, apartmentId: apartments[1] }).expect(403);
     const list = await api.get(base + '/visitors').set('Authorization', use('resident')).expect(200);
     expect(list.body.map((row: { id: string }) => row.id)).toEqual([local.body.id]);
+    await api.get(base + '/visitors?apartmentId=' + apartments[0].toUpperCase()).set('Authorization', use('resident')).expect(200, [local.body]);
     await api.get(base + '/visitors?apartmentId=' + apartments[1]).set('Authorization', use('resident')).expect(200, []);
     const foreignPath = base + '/visitors/' + foreign.body.id;
     await api.get(foreignPath).set('Authorization', use('resident')).expect(404);

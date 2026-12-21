@@ -6,7 +6,7 @@ export class HttpError extends Error {
   }
 }
 
-export const uuid = z.string().uuid();
+export const uuid = z.string().uuid().toLowerCase();
 export const text = z.string().trim().min(1).max(250);
 export const longText = z.string().trim().min(1).max(4000);
 export const email = z.string().trim().email().max(254).toLowerCase();
