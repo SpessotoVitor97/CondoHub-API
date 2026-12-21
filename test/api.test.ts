@@ -461,4 +461,26 @@ describe('reservation authority', () => {
       await api.put(settings).set('Authorization', manager()).send({ name: 'CondoHub', timeZone: 'America/Sao_Paulo' }).expect(200);
     }
   });
+
+  it('uses region rules for existing and newly configured time zone aliases', async () => {
+    const settings = base + '/condo/settings';
+    const values = { name: 'CondoHub', timeZone: 'CET' };
+    try {
+      await db.condoSettings.update({ where: { id: 1 }, data: { timeZone: 'US/Pacific-New' } });
+      await api.get(settings).set('Authorization', resident()).expect(200, { timeZone: 'America/Los_Angeles' });
+      const created = await api.post(path).set('Authorization', resident()).send({
+        area: 'gym', date: '2030-07-01', startTime: '10:00', endTime: '10:30',
+      }).expect(201);
+      expect(created.body).toMatchObject({ timeZone: 'America/Los_Angeles', startsAt: '2030-07-01T17:00:00.000Z' });
+      await api.get(path + '/' + created.body.id).set('Authorization', resident()).expect(200, created.body);
+
+      await api.put(settings).set('Authorization', manager()).send(values).expect(200, {
+        ...values, timeZone: 'Europe/Brussels',
+      });
+      const summer = await api.get(path + '/' + created.body.id).set('Authorization', resident()).expect(200);
+      expect(summer.body).toMatchObject({ timeZone: 'Europe/Brussels', startsAt: '2030-07-01T08:00:00.000Z' });
+    } finally {
+      await api.put(settings).set('Authorization', manager()).send({ ...values, timeZone: 'America/Sao_Paulo' }).expect(200);
+    }
+  });
 });

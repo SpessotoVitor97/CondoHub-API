@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { principal, Principal } from './auth';
 import { Prisma, PrismaClient, Reservation, ReservationArea, ReservationStatus, Role } from './generated/prisma/client';
 import { clock, dateOnly, HttpError, page, text, uuid, view } from './http';
+import { normalizeNamedTimeZone } from './time-zone';
 
 function facility(id: ReservationArea, label: string, opensAt: string, closesAt: string, capacity: number, feeMinor: number) {
   return {
@@ -65,7 +66,7 @@ function forbidden() {
 async function getContext(db: Db, now: () => Date): Promise<Context> {
   const settings = await db.condoSettings.findUnique({ where: { id: 1 }, select: { timeZone: true } });
   if (!settings) throw new HttpError(409, 'Condo time zone is not configured', 'RESERVATION_TIME_ZONE_REQUIRED');
-  return { timeZone: settings.timeZone, asOf: now() };
+  return { timeZone: normalizeNamedTimeZone(settings.timeZone), asOf: now() };
 }
 
 function scope(user: Principal, apartmentId?: string) {
