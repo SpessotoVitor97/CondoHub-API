@@ -1,2 +1,74 @@
 # CondoHub-API
-Standalone Node/TypeScript and Postgres REST API for CondoHub iOS and staff/admin web apps
+Standalone Node/TypeScript and PostgreSQL REST API for the CondoHub iOS app and future staff/admin web apps. It uses Express, Prisma, and Zod.
+
+## Run locally
+
+Requires Docker with Compose v2. No registered domain is needed.
+
+```sh
+docker compose up --build -d --wait
+curl -fsS http://localhost:8080/health
+```
+
+The API binds only to loopback on port 8080, with PostgreSQL on the private Compose network. Startup applies migrations and seeds demo data. This setup is for local development only; don't expose it to the internet or use the demo data or credentials in deployment. Stop with `docker compose down`; add `-v` only when you intend to delete the local database.
+
+| Demo account | Role |
+| --- | --- |
+| `resident@condohub.example` | Resident, assigned to apartment A/304 |
+| `staff@condohub.example` | Staff |
+| `admin@condohub.example` | Admin |
+
+The default password for these **local-only demo accounts** is `CondoHubLocal123`. To customize before the first run, copy `.env.example` to `.env` and set `DEMO_PASSWORD`. Seeding does not reset existing accounts or overwrite community data. Without a supplied `JWT_SECRET`, Compose generates a fresh local signing secret at startup, invalidating tokens when the API restarts.
+
+```sh
+curl -fsS http://localhost:8080/api/v1/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"resident@condohub.example","password":"CondoHubLocal123"}'
+curl -fsS 'http://localhost:8080/api/v1/visitors?view=ios' \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Set `TOKEN` to the login response's `accessToken`. Bearer tokens expire after one hour. Accounts are provisioned by admins; there is no public signup. Outside Compose, export `DATABASE_URL` and a random `JWT_SECRET` of at least 32 bytes before running `npm ci`, `npm run db:migrate`, and `npm run dev` with Node 24. Run `npm run db:seed` separately with `DEMO_PASSWORD` only against a development database.
+
+## Endpoints
+
+Except `GET /health`, every path starts with `/api/v1`. Only health and login are public. Collection responses are bare JSON arrays and accept `limit` (default 50, max 100) and `offset`; unit-scoped collections also accept an `apartmentId` filter. CRUD means `GET/POST /collection` and `GET/PATCH/DELETE /collection/:id`. Staff and admins supply an `apartmentId` for unit-scoped writes; resident writes infer it from the authenticated account and reject explicit overrides. A resident requesting another unit's record gets 404.
+
+| Path | Methods | Access |
+| --- | --- | --- |
+| `/health` | GET | Public; checks the database connection |
+| `/auth/login` | POST | Public; accepts `email` and `password` |
+| `/users/me` | GET, PATCH | Own profile; name, phone, avatar, Face ID flag editable |
+| `/users` | CRUD | Admin only |
+| `/apartments` | CRUD | Admin writes; staff read all; residents read their own |
+| `/household-members`, `/pets`, `/vehicles` | CRUD | Staff/admin or residents of the record's unit |
+| `/visitors` | CRUD | Staff/admin manage; residents create, edit guest details, cancel, or delete in their own unit |
+| `/deliveries`, `/payments` | CRUD | Staff/admin manage; residents read their own unit |
+| `/reservations`, `/maintenance` | CRUD | Staff/admin manage; residents read/create/cancel in their unit and may edit maintenance request content |
+| `/announcements`, `/documents` | CRUD | Staff/admin manage; all authenticated accounts can read |
+| `/announcements/:id/read` | PUT | Mark read for the authenticated user |
+| `/notifications` | CRUD | Staff/admin manage; residents read and change `isRead` for their unit |
+| `/community-posts` | CRUD | Staff/admin manage; residents read, create and report in their unit |
+| `/messages` | CRUD | Staff/admin manage; residents read and send in their unit |
+| `/condo/settings` | GET, PUT | Admin only; condo name and time zone |
+
+The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-8601 timestamps. Reservations use `date` as `YYYY-MM-DD` and `startTime`/`endTime` as `HH:mm` in the facility's local time. Payment amounts and reservation fees are stored as decimals and returned as JSON numbers.
+
+### iOS compatibility
+
+The current iOS app reads local JSON bundles; it does not define an HTTP base URL or route contract. To use its existing decoders, point a network data source at `/api/v1/{users,visitors,deliveries,payments,reservations,maintenance}?view=ios` (account lists are admin-only; residents use `/users/me?view=ios`). The default view and write bodies use model fields. PINs and passwords are never serialized; PIN and biometric unlocking stay device-local. The compatibility view uses `administrator` for the API role `admin`; an unassigned account uses an empty string for the DTO's required `apartmentId`, which the current iOS mapper does not represent faithfully.
+
+The legacy delivery DTO collapses the four delivery states to `pending` or `delivered`. Maintenance and reservation responses also provide legacy aliases, but older iOS mappings cannot round-trip every domain enum (e.g. `air_conditioning` and `bbq_area`); the default view preserves them. The API stores payment records, attachment URLs, and notification records; it does not move money, upload files, or send push notifications.
+
+## Verify
+
+Run the checks against a separate real PostgreSQL database:
+
+```sh
+docker compose --profile test up -d --wait test-db
+docker compose --profile test run --rm --build --no-deps \
+  -e DATABASE_URL=postgresql://condohub:condohub_local@test-db:5432/condohub_test \
+  api sh -ec 'npm run lint && npm run typecheck && npm run build && npm run db:migrate && npm test'
+```
+
+GitHub Actions runs these checks using a PostgreSQL service. Integration tests require a database name ending in `_test`.
