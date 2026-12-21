@@ -15,7 +15,7 @@ const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32
 const base = '/api/v1';
 const fixturePassword = 'LocalIntegrationPassword123';
 const runId = randomUUID();
-const roles = [Role.resident, Role.staff, Role.admin] as const;
+const roles = [Role.resident, Role.staff, Role.administrator] as const;
 const apartments = [randomUUID(), randomUUID()];
 const emails = roles.map((role) => role + '+' + runId + '@condohub.example');
 const token: Partial<Record<Role, string>> = {};
@@ -55,23 +55,28 @@ describe('health and role-based access', () => {
   it('allows self-service profile changes but restricts account and settings management', async () => {
     const me = await api.get(base + '/users/me?view=ios').set('Authorization', use('resident')).expect(200);
     expect(me.body).toMatchObject({ role: 'resident', apartmentId: apartments[0], profilePicture: null });
-    const iosAdmin = await api.get(base + '/users/me?view=ios').set('Authorization', use('admin')).expect(200);
-    expect(iosAdmin.body.role).toBe('administrator');
-    await api.patch(base + '/users/me').set('Authorization', use('resident')).send({ role: 'admin' }).expect(400);
+    for (const suffix of ['', '?view=ios']) {
+      const administrator = await api.get(base + '/users/me' + suffix).set('Authorization', use('administrator')).expect(200);
+      expect(administrator.body.role).toBe('administrator');
+    }
+    await api.patch(base + '/users/me').set('Authorization', use('resident')).send({ role: 'administrator' }).expect(400);
     await api.patch(base + '/users/me').set('Authorization', use('resident')).send({ name: 'Marina' }).expect(200);
     await api.get(base + '/users').set('Authorization', use('staff')).expect(403);
-    await api.get(base + '/users').set('Authorization', use('admin')).expect(200);
+    await api.get(base + '/users').set('Authorization', use('administrator')).expect(200);
     await api.put(base + '/condo/settings').set('Authorization', use('staff')).send({ name: 'CondoHub', timeZone: 'UTC' }).expect(403);
-    await api.put(base + '/condo/settings').set('Authorization', use('admin')).send({ name: 'CondoHub', timeZone: 'UTC' }).expect(200);
-    await api.get(base + '/condo/settings').set('Authorization', use('admin')).expect(200, { name: 'CondoHub', timeZone: 'UTC' });
+    await api.put(base + '/condo/settings').set('Authorization', use('administrator')).send({ name: 'CondoHub', timeZone: 'UTC' }).expect(200);
+    await api.get(base + '/condo/settings').set('Authorization', use('administrator')).expect(200, { name: 'CondoHub', timeZone: 'UTC' });
 
     const newEmail = 'new+' + runId + '@condohub.example';
-    const newUser = await api.post(base + '/users').set('Authorization', use('admin')).send({
+    const newUser = await api.post(base + '/users').set('Authorization', use('administrator')).send({
       name: 'New resident', email: newEmail, password: fixturePassword, phone: '1234567', apartmentId: apartments[1],
     }).expect(201);
-    await api.get(base + '/users/' + newUser.body.id).set('Authorization', use('admin')).expect(200);
-    await api.patch(base + '/users/' + newUser.body.id).set('Authorization', use('admin')).send({ name: 'Updated resident' }).expect(200);
-    await api.delete(base + '/users/' + newUser.body.id).set('Authorization', use('admin')).expect(204);
+    await api.get(base + '/users/' + newUser.body.id).set('Authorization', use('administrator')).expect(200);
+    await api.patch(base + '/users/' + newUser.body.id).set('Authorization', use('administrator')).send({ name: 'Updated resident' }).expect(200);
+    const userPath = base + '/users/' + newUser.body.id;
+    await api.patch(userPath).set('Authorization', use('administrator')).send({ role: 'admin' }).expect(400);
+    await api.patch(userPath).set('Authorization', use('administrator')).send({ role: 'administrator' }).expect(200);
+    await api.delete(userPath).set('Authorization', use('administrator')).expect(204);
   });
 
   it('scopes tenant records on lists, direct reads, updates and deletes', async () => {

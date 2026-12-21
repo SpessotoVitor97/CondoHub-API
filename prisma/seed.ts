@@ -19,12 +19,11 @@ async function main() {
     where: { id: unitB }, update: {},
     create: { id: unitB, number: '502', building: 'B', floor: 5 },
   });
-  for (const [role, name, apartmentId] of [
-    [Role.resident, 'Marina Silva', unitA],
-    [Role.staff, 'Alex Santos', null],
-    [Role.admin, 'Taylor Costa', null],
+  for (const [email, role, name, apartmentId] of [
+    ['resident@condohub.example', Role.resident, 'Marina Silva', unitA],
+    ['staff@condohub.example', Role.staff, 'Alex Santos', null],
+    ['admin@condohub.example', Role.administrator, 'Taylor Costa', null],
   ] as const) {
-    const email = role + '@condohub.example';
     await db.user.upsert({
       where: { email }, update: {},
       create: { name, email, phone: '+5500000000000', passwordHash, role, apartmentId, isVerified: true },

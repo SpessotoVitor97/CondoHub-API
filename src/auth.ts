@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { PrismaClient, Role, User } from './generated/prisma/client';
+import { PrismaClient, User } from './generated/prisma/client';
 import bcrypt from 'bcrypt';
 import { NextFunction, Request, Response, Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -31,7 +31,7 @@ export function publicUser(user: User) {
 }
 
 export function iosUser(user: ReturnType<typeof publicUser>) {
-  return { ...user, apartmentId: user.apartmentId ?? '', role: user.role === Role.admin ? 'administrator' : user.role, profilePicture: user.avatar };
+  return { ...user, apartmentId: user.apartmentId ?? '', profilePicture: user.avatar };
 }
 
 export function createAuth(db: PrismaClient, secret: string) {

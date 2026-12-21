@@ -39,7 +39,7 @@ export function userRoutes(db: PrismaClient) {
   });
 
   router.use('/users', (req, _res, next) => {
-    if (principal(req).role !== Role.admin) throw new HttpError(403, 'Admin role required');
+    if (principal(req).role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
     next();
   });
 
@@ -69,8 +69,8 @@ export function userRoutes(db: PrismaClient) {
     const id = uuid.parse(req.params.id);
     const { password, ...data } = updateUser.parse(req.body);
     if (!password && !Object.keys(data).length) throw new HttpError(400, 'At least one field is required');
-    if (id === principal(req).id && data.role && data.role !== Role.admin) {
-      throw new HttpError(403, 'Cannot change your own admin role');
+    if (id === principal(req).id && data.role && data.role !== Role.administrator) {
+      throw new HttpError(403, 'Cannot change your own administrator role');
     }
     const passwordHash = password ? await bcrypt.hash(password, 12) : undefined;
     res.json(publicUser(await db.user.update({ where: { id }, data: { ...data, passwordHash } })));
@@ -78,7 +78,7 @@ export function userRoutes(db: PrismaClient) {
 
   router.delete('/users/:id', async (req, res) => {
     const id = uuid.parse(req.params.id);
-    if (id === principal(req).id) throw new HttpError(403, 'Cannot delete your own admin account');
+    if (id === principal(req).id) throw new HttpError(403, 'Cannot delete your own administrator account');
     await db.user.delete({ where: { id } });
     res.sendStatus(204);
   });

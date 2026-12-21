@@ -23,7 +23,7 @@ type Resource = {
   model: string;
   schema: z.ZodObject;
   scope: 'unit' | 'apartment' | 'public';
-  managers?: typeof Role.admin;
+  managers?: typeof Role.administrator;
   resident?: Access;
 };
 const unit = { apartmentId: uuid };
@@ -33,7 +33,7 @@ const apartmentChildren = { householdMembers: true, pets: true, vehicles: true }
 
 const resources = {
   apartments: {
-    model: 'apartment', scope: 'apartment', managers: Role.admin,
+    model: 'apartment', scope: 'apartment', managers: Role.administrator,
     schema: z.object({ number: text, building: text, floor: z.number().int().min(-20).max(300), parkingSpaces: strings.optional(), storageUnit: nullableText }),
   },
   'household-members': {
@@ -193,7 +193,7 @@ function includeFor(path: string, user: Principal, requestedView: z.infer<typeof
 }
 
 function authorizeWrite(resource: Resource, user: Principal, operation: Operation): true | readonly string[] {
-  if (resource.managers === Role.admin && user.role !== Role.admin) throw new HttpError(403, 'Admin role required');
+  if (resource.managers === Role.administrator && user.role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
   if (user.role !== Role.resident) return true;
   const permission = resource.resident?.[operation];
   if (!permission || !user.apartmentId) throw new HttpError(403, 'Not allowed for this account');

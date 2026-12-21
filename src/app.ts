@@ -38,12 +38,12 @@ export function createApp(db: PrismaClient, jwtSecret: string) {
   api.use('/auth', auth.routes);
   api.use(auth.requireAuth);
   api.get('/condo/settings', async (req, res) => {
-    if (principal(req).role !== Role.admin) throw new HttpError(403, 'Admin role required');
+    if (principal(req).role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
     const { name, timeZone } = await db.condoSettings.findUniqueOrThrow({ where: { id: 1 } });
     res.json({ name, timeZone });
   });
   api.put('/condo/settings', async (req, res) => {
-    if (principal(req).role !== Role.admin) throw new HttpError(403, 'Admin role required');
+    if (principal(req).role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
     const data = settings.parse(req.body);
     await db.condoSettings.upsert({ where: { id: 1 }, update: data, create: { id: 1, ...data } });
     res.json(data);
