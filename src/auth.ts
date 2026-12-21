@@ -15,7 +15,7 @@ declare module 'express-serve-static-core' {
   }
 }
 
-const claims = z.object({ sub: uuid });
+const claims = z.object({ sub: uuid, passwordVersion: z.number().int().nonnegative().default(0) });
 const issuer = 'condohub-api';
 const audience = 'condohub-clients';
 const loginBody = z.object({ email, password }).strict();
@@ -45,7 +45,7 @@ export function createAuth(db: PrismaClient, secret: string) {
     const user = await db.user.findUnique({ where: { email: input.email } });
     const valid = await bcrypt.compare(input.password, user?.passwordHash ?? dummyHash);
     if (!user || !valid) throw new HttpError(401, 'Invalid credentials');
-    const accessToken = jwt.sign({}, secret, {
+    const accessToken = jwt.sign({ passwordVersion: user.passwordVersion }, secret, {
       algorithm: 'HS256', subject: user.id, issuer, audience, expiresIn: '1h',
     });
     res.set('Cache-Control', 'no-store').json({ accessToken, tokenType: 'Bearer', expiresIn: 3600, user: publicUser(user) });
@@ -56,14 +56,17 @@ export function createAuth(db: PrismaClient, secret: string) {
     const token = header?.match(/^Bearer ([^ ]+)$/i)?.[1];
     if (!token) throw new HttpError(401, 'Authentication required');
 
-    let id: string;
+    let verified: z.infer<typeof claims>;
     try {
-      id = claims.parse(jwt.verify(token, secret, { algorithms: ['HS256'], issuer, audience })).sub;
+      verified = claims.parse(jwt.verify(token, secret, { algorithms: ['HS256'], issuer, audience }));
     } catch {
       throw new HttpError(401, 'Invalid or expired token');
     }
 
-    const user = await db.user.findUnique({ where: { id }, select: { id: true, name: true, apartmentId: true, role: true } });
+    const user = await db.user.findUnique({
+      where: { id: verified.sub, passwordVersion: verified.passwordVersion },
+      select: { id: true, name: true, apartmentId: true, role: true },
+    });
     if (!user) throw new HttpError(401, 'Invalid or expired token');
     req.principal = user;
     next();

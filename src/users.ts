@@ -72,8 +72,8 @@ export function userRoutes(db: PrismaClient) {
     if (id === principal(req).id && data.role && data.role !== Role.administrator) {
       throw new HttpError(403, 'Cannot change your own administrator role');
     }
-    const passwordHash = password ? await bcrypt.hash(password, 12) : undefined;
-    res.json(publicUser(await db.user.update({ where: { id }, data: { ...data, passwordHash } })));
+    const credentials = password ? { passwordHash: await bcrypt.hash(password, 12), passwordVersion: { increment: 1 } } : {};
+    res.json(publicUser(await db.user.update({ where: { id }, data: { ...data, ...credentials } })));
   });
 
   router.delete('/users/:id', async (req, res) => {

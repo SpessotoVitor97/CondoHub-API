@@ -79,6 +79,25 @@ describe('health and role-based access', () => {
     await api.delete(userPath).set('Authorization', use('administrator')).expect(204);
   });
 
+  it('invalidates prior tokens when an administrator resets a password', async () => {
+    const email = 'reset+' + runId + '@condohub.example';
+    const newPassword = 'ReplacementIntegrationPassword123';
+    const administrator = use('administrator');
+    const created = await api.post(base + '/users').set('Authorization', administrator).send({
+      name: 'Reset example', email, password: fixturePassword, phone: '1234567', apartmentId: apartments[0],
+    }).expect(201);
+    const login = (password: string) => api.post(base + '/auth/login').send({ email, password });
+    const previousLogin = await login(fixturePassword).expect(200);
+    const previousToken = 'Bearer ' + previousLogin.body.accessToken;
+    const profile = (authorization: string) => api.get(base + '/users/me').set('Authorization', authorization);
+    await profile(previousToken).expect(200);
+    await api.patch(base + '/users/' + created.body.id).set('Authorization', administrator).send({ password: newPassword }).expect(200);
+    await profile(previousToken).expect(401);
+    await login(fixturePassword).expect(401);
+    const newLogin = await login(newPassword).expect(200);
+    await profile('Bearer ' + newLogin.body.accessToken).expect(200);
+  });
+
   it('scopes tenant records on lists, direct reads, updates and deletes', async () => {
     const visitor = {
       name: 'Guest', phone: '1234567', arrivalDate: '2030-01-01T15:00:00Z', expirationDate: '2030-01-01T18:00:00Z',

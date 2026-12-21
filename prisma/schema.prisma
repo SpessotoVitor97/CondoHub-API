@@ -154,6 +154,7 @@ model User {
   email           String @unique
   phone           String
   passwordHash    String
+  passwordVersion Int @default(0)
   role            Role @default(resident)
   avatar          String?
   apartmentId     String? @db.Uuid
