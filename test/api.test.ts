@@ -79,6 +79,17 @@ describe('health and role-based access', () => {
     await api.delete(userPath).set('Authorization', use('administrator')).expect(204);
   });
 
+  it('lets residents read the facility time zone without accessing or changing other settings', async () => {
+    const path = base + '/condo/settings';
+    const settings = { name: 'CondoHub', timeZone: 'America/Sao_Paulo' };
+    await api.put(path).set('Authorization', use('administrator')).send(settings).expect(200, settings);
+    await api.get(path).expect(401);
+    await api.get(path).set('Authorization', use('staff')).expect(403);
+    await api.get(path).set('Authorization', use('resident')).expect(200, { timeZone: settings.timeZone });
+    await api.put(path).set('Authorization', use('resident')).send({ ...settings, timeZone: 'UTC' }).expect(403);
+    await api.get(path).set('Authorization', use('administrator')).expect(200, settings);
+  });
+
   it('invalidates prior tokens when an administrator resets a password', async () => {
     const email = 'reset+' + runId + '@condohub.example';
     const newPassword = 'ReplacementIntegrationPassword123';
@@ -184,6 +195,23 @@ describe('iOS compatibility and resource coverage', () => {
 });
 
 describe('shared backend rules', () => {
+  it('selects the apartment per staff request without saving it in the session', async () => {
+    const path = base + '/visitors';
+    const authorization = use('staff');
+    const visit = {
+      name: 'Guest', phone: '1234567', arrivalDate: '2035-01-15T12:00:00Z', expirationDate: '2035-01-15T15:00:00Z',
+      accessCode: runId, visitorType: 'guest',
+    };
+    for (const apartmentId of apartments) {
+      const created = await api.post(path).set('Authorization', authorization).send({ ...visit, apartmentId }).expect(201);
+      expect(created.body.apartmentId).toBe(apartmentId);
+      await api.post(path).set('Authorization', authorization).send(visit).expect(400);
+      const list = await api.get(path).set('Authorization', authorization).query({ apartmentId }).expect(200);
+      expect(list.body).toContainEqual(created.body);
+      expect(list.body.every((entry: { apartmentId: string }) => entry.apartmentId === apartmentId)).toBe(true);
+    }
+  });
+
   it('lets residents read their own payments but not another unit’s payments or write payment records', async () => {
     const path = base + '/payments';
     const authorization = use('resident');
@@ -257,6 +285,7 @@ describe('shared backend rules', () => {
       { startTime: '09:00', endTime: '10:00' },
       { startTime: '11:00', endTime: '12:00' },
     ]);
+    await api.get(path + '?area=pool&date=2034-04-19').set('Authorization', use('resident')).expect(200, []);
   });
 
   it('lets staff and administrators list and search apartments without exposing the directory to residents', async () => {

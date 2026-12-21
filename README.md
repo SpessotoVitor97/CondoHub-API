@@ -55,12 +55,13 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/notifications` | CRUD | Staff/administrators manage; residents read and change `isRead` for their unit |
 | `/community-posts` | CRUD | Staff/administrators manage; residents read, create and report in their unit |
 | `/messages` | CRUD | Staff/administrators manage; residents read and send in their unit |
-| `/condo/settings` | GET, PUT | Administrator only; condo name and time zone |
+| `/condo/settings` | GET, PUT | Administrators read and update the condo name and time zone; residents can only GET `{ "timeZone": "America/Sao_Paulo" }` |
 
 The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-8601 timestamps. Reservations use `date` as `YYYY-MM-DD` and `startTime`/`endTime` as `HH:mm` in the facility's local time. Payment amounts and reservation fees are stored as decimals and returned as JSON numbers.
 
 - Search apartments with `GET /api/v1/apartments/search?q=marina`. The optional `q` is a case-insensitive substring; omit it to list apartments with `limit` and `offset`.
-- Check amenity availability with `GET /api/v1/reservations/availability?area=pool&date=2030-01-15`. The response is a sorted array of distinct `{ "startTime": "09:00", "endTime": "10:00" }` intervals from pending and confirmed reservations, without reservation, apartment, or resident identifiers. This is a read-only snapshot, not a booking hold.
+- Check amenity availability with `GET /api/v1/reservations/availability?area=pool&date=2030-01-15`. Use the amenity enum value and a `YYYY-MM-DD` date. The iOS client decodes the bare array of distinct `{ "startTime": "09:00", "endTime": "10:00" }` intervals: times are local to the facility (`HH:mm`), sorted, and drawn from pending and confirmed reservations across apartments. No reservation, apartment, or resident identifiers are returned. This is a read-only snapshot, not a booking hold.
+- Staff choose an apartment per action: pass `apartmentId` in a unit-scoped create body or as a list filter. Item actions target the record ID; the API never stores a selected apartment for staff.
 - This API does not provide a payment-provider initiation or checkout endpoint. Residents cannot pay by modifying a payment record.
 
 ### iOS compatibility
