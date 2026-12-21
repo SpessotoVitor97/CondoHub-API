@@ -451,6 +451,35 @@ describe('dashboard and efficient reads', () => {
     }
   });
 
+  it('compares reservation and delivery cutoffs as instants in a non-UTC database session', async () => {
+    const url = new URL(databaseUrl);
+    url.searchParams.set('options', '-c timezone=America/Los_Angeles');
+    const nonUtc = connectDatabase(url.toString());
+    const api = request(createApp(nonUtc, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
+    const authorization = use('staff');
+    const reservation = await db.reservation.create({ data: {
+      apartmentId: other, area: 'gym', date: new Date('2030-01-01'), reservationCode: runId,
+      startTime: '19:45', endTime: '20:15', fee: 0, numberOfPeople: 1, residentName: 'Resident',
+    } });
+    const delivery = await db.delivery.create({ data: {
+      apartmentId: other, company: 'Post', trackingNumber: runId, recipientName: 'Resident', packageType: 'Box',
+      receivedAt: date('01:00'), status: 'picked_up',
+    } });
+    try {
+      expect(await nonUtc.$queryRaw`SELECT current_setting('TimeZone') AS zone`).toEqual([{ zone: 'America/Los_Angeles' }]);
+      const upcoming = await api.get(base + '/reservations').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'upcoming' }).expect(200);
+      const received = await api.get(base + '/deliveries').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'history', receivedSince: '2030-01-01T20:00:00-05:00' }).expect(200);
+      expect.soft(ids(upcoming.body)).toEqual([reservation.id]);
+      expect.soft(ids(received.body)).toEqual([delivery.id]);
+    } finally {
+      await nonUtc.$disconnect();
+      await db.reservation.delete({ where: { id: reservation.id } });
+      await db.delivery.delete({ where: { id: delivery.id } });
+    }
+  });
+
   it('filters before paging with fixed tie-breakers and retains bare legacy feeds', async () => {
     const [first, second] = [randomUUID(), randomUUID()].sort();
     const doc = { category: 'rules', date: asOf, fileType: 'PDF', fileSize: 50 } as const;

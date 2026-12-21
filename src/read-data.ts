@@ -74,7 +74,7 @@ export function reservationSchedule(apartmentId: unknown, timeZone: string) {
 }
 
 export const upcomingReservation = (asOf: Date) =>
-  Prisma.sql`status IN ('pending', 'confirmed') AND "endsAt" > ${asOf}::timestamptz`;
+  Prisma.sql`status IN ('pending', 'confirmed') AND "endsAt" > ${asOf.toISOString()}::timestamptz`;
 
 export async function homeSummary(db: Prisma.TransactionClient, apartmentId: string, userId: string, asOf: Date) {
   const timeZone = await condoTimeZone(db);

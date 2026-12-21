@@ -121,7 +121,7 @@ export async function specializedPage(db: PrismaClient, path: string, query: Lis
   if (path === 'deliveries' && (segment === 'history' || receivedOn)) {
     const status = segment === 'history' ? Prisma.sql`AND status = 'picked_up'` :
       segment === 'pending' ? Prisma.sql`AND status <> 'picked_up'` : Prisma.empty;
-    const since = receivedSince ? Prisma.sql`AND "receivedAt" >= ${receivedSince}::timestamptz` : Prisma.empty;
+    const since = receivedSince ? Prisma.sql`AND "receivedAt" >= ${receivedSince.toISOString()}::timestamptz` : Prisma.empty;
     const on = receivedOn ? Prisma.sql`AND timezone(${sqlZone(await condoTimeZone(db))}, "receivedAt")::date = ${receivedOn.toISOString().slice(0, 10)}::date` : Prisma.empty;
     const order = segment === 'history' ? Prisma.sql`coalesce("pickupAt", "receivedAt")` : Prisma.sql`"receivedAt"`;
     return db.$queryRaw<Row[]>`
