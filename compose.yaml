@@ -1,0 +1,57 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: condohub
+      POSTGRES_USER: condohub
+      POSTGRES_PASSWORD: condohub_local
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, condohub, -d, condohub]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      DATABASE_URL: postgresql://condohub:condohub_local@db:5432/condohub
+      JWT_SECRET: "${JWT_SECRET:-}"
+      DEMO_PASSWORD: "${DEMO_PASSWORD:-CondoHubLocal123}"
+    ports:
+      - "127.0.0.1:8080:8080"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$$JWT_SECRET" ]; then
+          export JWT_SECRET="$$(openssl rand -hex 32)"
+        fi
+        npm run db:migrate
+        node dist/prisma/seed.js
+        exec node dist/src/server.js
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8080/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+  test-db:
+    profiles: [test]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: condohub_test
+      POSTGRES_USER: condohub
+      POSTGRES_PASSWORD: condohub_local
+    healthcheck:
+      test: [CMD, pg_isready, -U, condohub, -d, condohub_test]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:

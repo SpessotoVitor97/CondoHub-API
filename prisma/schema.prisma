@@ -1,0 +1,359 @@
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  resident
+  staff
+  administrator
+}
+
+enum VisitorStatus {
+  pending
+  active
+  completed
+  cancelled
+}
+
+enum VisitorType {
+  guest
+  delivery
+  service
+  family
+}
+
+enum DeliveryStatus {
+  expected
+  received
+  ready_for_pickup
+  picked_up
+}
+
+enum PaymentStatus {
+  pending
+  paid
+  overdue
+  cancelled
+}
+
+enum PaymentMethod {
+  pix
+  credit_card
+  bank_slip
+}
+
+enum ReservationArea {
+  party_room
+  bbq_area
+  pool
+  gym
+  meeting_room
+  sports_court
+  coworking
+}
+
+enum ReservationStatus {
+  pending
+  confirmed
+  cancelled
+  completed
+}
+
+enum MaintenanceCategory {
+  plumbing
+  electrical
+  air_conditioning
+  elevator
+  common_area
+  security
+  other
+}
+
+enum MaintenancePriority {
+  low
+  medium
+  high
+  urgent
+}
+
+enum MaintenanceStatus {
+  reported
+  under_review
+  scheduled
+  in_progress
+  completed
+  cancelled
+}
+
+enum AnnouncementCategory {
+  important
+  maintenance
+  community
+  general
+}
+
+enum NotificationType {
+  delivery
+  maintenance
+  reservation
+  announcement
+  visitor
+  payment
+  general
+}
+
+enum CommunityCategory {
+  for_sale
+  lost_and_found
+  recommendations
+  general
+}
+
+enum DocumentCategory {
+  rules
+  meeting_minutes
+  financial_reports
+  regulations
+  notices
+  contracts
+  forms
+}
+
+model Apartment {
+  id               String @id @default(uuid()) @db.Uuid
+  number           String
+  building         String
+  floor            Int
+  parkingSpaces    String[] @default([])
+  storageUnit      String?
+  users            User[]
+  householdMembers HouseholdMember[]
+  pets             Pet[]
+  vehicles         Vehicle[]
+  visitors         Visitor[]
+  deliveries       Delivery[]
+  payments         Payment[]
+  reservations     Reservation[]
+  maintenance      MaintenanceRequest[]
+  notifications    AppNotification[]
+  posts            CommunityPost[]
+  messages         Message[]
+
+  @@unique([building, number])
+}
+
+model User {
+  id              String @id @default(uuid()) @db.Uuid
+  name            String
+  email           String @unique
+  phone           String
+  passwordHash    String
+  passwordVersion Int @default(0)
+  role            Role @default(resident)
+  avatar          String?
+  apartmentId     String? @db.Uuid
+  isVerified      Boolean @default(false)
+  isFaceIDEnabled Boolean @default(false)
+  apartment       Apartment? @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+  announcementReads AnnouncementRead[]
+}
+
+model HouseholdMember {
+  id          String @id @default(uuid()) @db.Uuid
+  name        String
+  relationship String
+  apartmentId String @db.Uuid
+  apartment   Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Pet {
+  id          String @id @default(uuid()) @db.Uuid
+  name        String
+  species     String
+  apartmentId String @db.Uuid
+  apartment   Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Vehicle {
+  id           String @id @default(uuid()) @db.Uuid
+  licensePlate String
+  model        String
+  color        String
+  parkingSpace String?
+  apartmentId  String @db.Uuid
+  apartment    Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Visitor {
+  id             String @id @default(uuid()) @db.Uuid
+  name           String
+  phone          String
+  arrivalDate    DateTime @db.Timestamptz(3)
+  expirationDate DateTime @db.Timestamptz(3)
+  vehicle        String?
+  accessCode     String
+  status         VisitorStatus @default(pending)
+  visitorType    VisitorType
+  notes          String?
+  apartmentId    String @db.Uuid
+  apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Delivery {
+  id             String @id @default(uuid()) @db.Uuid
+  company        String
+  trackingNumber String
+  receivedAt     DateTime @db.Timestamptz(3)
+  pickupAt       DateTime? @db.Timestamptz(3)
+  status         DeliveryStatus @default(received)
+  recipientName  String
+  packageType    String
+  notes          String?
+  apartmentId    String @db.Uuid
+  apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Payment {
+  id             String @id @default(uuid()) @db.Uuid
+  referenceMonth String
+  amount         Decimal @db.Decimal(12, 2)
+  dueDate        DateTime @db.Timestamptz(3)
+  paidDate       DateTime? @db.Timestamptz(3)
+  status         PaymentStatus @default(pending)
+  paymentMethod  PaymentMethod?
+  apartmentId    String @db.Uuid
+  apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Reservation {
+  id              String @id @default(uuid()) @db.Uuid
+  area            ReservationArea
+  date            DateTime @db.Date
+  startTime       String
+  endTime         String
+  status          ReservationStatus @default(pending)
+  reservationCode String
+  fee             Decimal @db.Decimal(12, 2)
+  numberOfPeople  Int
+  residentName    String
+  notes           String?
+  apartmentId     String @db.Uuid
+  apartment       Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+  @@index([area, date])
+}
+
+model MaintenanceRequest {
+  id                 String @id @default(uuid()) @db.Uuid
+  category           MaintenanceCategory
+  title              String
+  requestDescription String
+  priority           MaintenancePriority
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+  scheduledAt        DateTime? @db.Timestamptz(3)
+  completedAt        DateTime? @db.Timestamptz(3)
+  status             MaintenanceStatus @default(reported)
+  photos             String[] @default([])
+  staffComment       String?
+  requesterName      String
+  apartmentId        String @db.Uuid
+  apartment          Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Announcement {
+  id          String @id @default(uuid()) @db.Uuid
+  title       String
+  body        String
+  category    AnnouncementCategory
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  attachments String[] @default([])
+  reads       AnnouncementRead[]
+}
+
+model AnnouncementRead {
+  userId         String @db.Uuid
+  announcementId String @db.Uuid
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  announcement   Announcement @relation(fields: [announcementId], references: [id], onDelete: Cascade)
+
+  @@id([userId, announcementId])
+}
+
+model AppNotification {
+  id          String @id @default(uuid()) @db.Uuid
+  title       String
+  body        String
+  date        DateTime @default(now()) @db.Timestamptz(3)
+  type        NotificationType
+  isRead      Boolean @default(false)
+  apartmentId String @db.Uuid
+  apartment   Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Document {
+  id       String @id @default(uuid()) @db.Uuid
+  title    String
+  category DocumentCategory
+  date     DateTime @default(now()) @db.Timestamptz(3)
+  fileType String
+  fileSize Int
+  fileUrl  String?
+}
+
+model CommunityPost {
+  id              String @id @default(uuid()) @db.Uuid
+  title           String
+  body            String
+  category        CommunityCategory
+  authorName      String
+  authorApartment String
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  isReported      Boolean @default(false)
+  imageUrl        String?
+  apartmentId     String @db.Uuid
+  apartment       Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model Message {
+  id          String @id @default(uuid()) @db.Uuid
+  text        String
+  isFromUser  Boolean
+  timestamp   DateTime @default(now()) @db.Timestamptz(3)
+  imageUrl    String?
+  documentUrl String?
+  apartmentId String @db.Uuid
+  apartment   Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+
+  @@index([apartmentId])
+}
+
+model CondoSettings {
+  id       Int @id
+  name     String
+  timeZone String
+}
