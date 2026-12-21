@@ -113,7 +113,7 @@ export function updateDelivery(row: Fields, data: Fields, now: Date) {
     conflict('DELIVERY_NOT_READY', 'Delivery is not ready for pickup');
   }
   data.status = DeliveryStatus.picked_up;
-  data.pickupAt = row.pickupAt ?? now;
+  data.pickupAt = row.status === DeliveryStatus.picked_up ? row.pickupAt ?? now : now;
 }
 
 export function updatePayment(row: Fields, data: Fields, userId: string, now: Date) {

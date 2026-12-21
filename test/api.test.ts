@@ -269,8 +269,12 @@ describe('shared backend rules', () => {
     await api.patch(item).set('Authorization', administrator).send({ pickupAt }).expect(403);
     await api.patch(item).set('Authorization', staff).send({ status: 'picked_up', pickupAt }).expect(409);
     await api.patch(item).set('Authorization', administrator).send({ status: 'ready_for_pickup' }).expect(200);
+    await db.delivery.update({ where: { id: created.body.id }, data: { pickupAt: new Date('2029-12-31T11:45:00Z') } });
     const pickedUp = await api.patch(item).set('Authorization', staff).send({ status: 'picked_up', pickupAt }).expect(200);
     expect(pickedUp.body).toMatchObject({ status: 'picked_up', pickupAt: asOf.toISOString() });
+    const retry = await apiAt(new Date('2029-12-31T13:00:00Z')).patch(item).set('Authorization', staff)
+      .send({ status: 'picked_up', pickupAt }).expect(200);
+    expect(retry.body).toMatchObject({ status: 'picked_up', pickupAt: asOf.toISOString() });
     await api.patch(item).set('Authorization', administrator).send({ notes: 'Front desk' }).expect(200);
   });
 
