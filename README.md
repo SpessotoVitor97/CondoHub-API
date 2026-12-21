@@ -75,6 +75,7 @@ Use `GET /home/summary` for the dashboard instead of downloading whole collectio
 `GET /payments/summary` returns `apartmentId`, `asOf`, `currency` (`BRL`), `outstandingTotalMinor` (integer centavos), `pendingCount`, and `overdueCount`. Home's nested `payments` has the same totals and counts. The balance sums stored `pending` + `overdue` records; the API does not reclassify them based on the due date. `GET /notifications/summary` returns `apartmentId`, `asOf`, and `unreadCount`. Residents cannot request another unit's summary (403); staff and administrators must select an existing unit (400 if missing, 404 if unknown).
 
 Opt in to these list queries with the existing `limit`, `offset`, and `view` parameters. Filters run before pagination. With no new query parameters, list ordering stays by ID and responses stay bare arrays.
+Until condo settings are configured, Home and facility-local list filters use `America/Sao_Paulo`, matching the seeded facility time zone.
 
 | Collection | New query parameters and order |
 | --- | --- |

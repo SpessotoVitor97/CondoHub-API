@@ -48,7 +48,8 @@ export const unreadNotifications = (db: Prisma.TransactionClient, apartmentId: s
   db.appNotification.count({ where: { apartmentId, isRead: false } });
 
 export async function condoTimeZone(db: Prisma.TransactionClient) {
-  const { timeZone } = await db.condoSettings.findUniqueOrThrow({ where: { id: 1 }, select: { timeZone: true } });
+  const settings = await db.condoSettings.findUnique({ where: { id: 1 }, select: { timeZone: true } });
+  const timeZone = settings?.timeZone ?? 'America/Sao_Paulo';
   return new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
 }
 

@@ -480,6 +480,38 @@ describe('dashboard and efficient reads', () => {
     }
   });
 
+  it('uses the default facility time zone for reads before condo settings are configured', async () => {
+    const authorization = use('staff');
+    const settings = await db.condoSettings.delete({ where: { id: 1 } });
+    const reservation = await db.reservation.create({ data: {
+      apartmentId: other, area: 'gym', date: new Date('2030-01-01'), reservationCode: runId,
+      startTime: '21:45', endTime: '22:15', fee: 0, numberOfPeople: 1, residentName: 'Resident',
+    } });
+    const delivery = await db.delivery.create({ data: {
+      apartmentId: other, company: 'Post', trackingNumber: runId, recipientName: 'Resident', packageType: 'Box',
+      receivedAt: date('02:59'),
+    } });
+    try {
+      const summary = await dashboard.get(home).set('Authorization', authorization).query({ apartmentId: other });
+      const upcoming = await dashboard.get(base + '/reservations').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'upcoming' });
+      const received = await dashboard.get(base + '/deliveries').set('Authorization', authorization)
+        .query({ apartmentId: other, receivedOn: '2030-01-01' });
+      expect.soft(summary.status).toBe(200);
+      expect.soft(upcoming.status).toBe(200);
+      expect.soft(received.status).toBe(200);
+      expect(summary.body).toMatchObject({ timeZone: 'America/Sao_Paulo', upcomingItems: [
+        { id: reservation.id, date: date('00:45').toISOString() },
+      ] });
+      expect(ids(upcoming.body)).toEqual([reservation.id]);
+      expect(ids(received.body)).toEqual([delivery.id]);
+    } finally {
+      await db.condoSettings.create({ data: settings });
+      await db.reservation.delete({ where: { id: reservation.id } });
+      await db.delivery.delete({ where: { id: delivery.id } });
+    }
+  });
+
   it('filters before paging with fixed tie-breakers and retains bare legacy feeds', async () => {
     const [first, second] = [randomUUID(), randomUUID()].sort();
     const doc = { category: 'rules', date: asOf, fileType: 'PDF', fileSize: 50 } as const;
