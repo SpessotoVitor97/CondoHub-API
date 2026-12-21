@@ -11,7 +11,8 @@ if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test')) {
   throw new Error('Integration tests require DATABASE_URL pointing to a database ending in _test.');
 }
 const db = connectDatabase(databaseUrl);
-const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes'));
+const asOf = new Date('2029-12-31T12:00:00Z');
+const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
 const base = '/api/v1';
 const fixturePassword = 'LocalIntegrationPassword123';
 const runId = randomUUID();
@@ -84,7 +85,7 @@ describe('health and role-based access', () => {
     const settings = { name: 'CondoHub', timeZone: 'America/Sao_Paulo' };
     await api.put(path).set('Authorization', use('administrator')).send(settings).expect(200, settings);
     await api.get(path).expect(401);
-    await api.get(path).set('Authorization', use('staff')).expect(403);
+    await api.get(path).set('Authorization', use('staff')).expect(200, { timeZone: settings.timeZone });
     await api.get(path).set('Authorization', use('resident')).expect(200, { timeZone: settings.timeZone });
     await api.put(path).set('Authorization', use('resident')).send({ ...settings, timeZone: 'UTC' }).expect(403);
     await api.get(path).set('Authorization', use('administrator')).expect(200, settings);
@@ -111,7 +112,7 @@ describe('health and role-based access', () => {
 
   it('scopes tenant records on lists, direct reads, updates and deletes', async () => {
     const visitor = {
-      name: 'Guest', phone: '1234567', arrivalDate: '2030-01-01T15:00:00Z', expirationDate: '2030-01-01T18:00:00Z',
+      name: 'Guest', phone: '11912345678', arrivalDate: '2030-01-01T15:00:00Z', expirationDate: '2030-01-01T17:00:00Z',
       visitorType: 'guest', accessCode: 'A250',
     };
     const foreign = await api.post(base + '/visitors').set('Authorization', use('staff')).send({ ...visitor, apartmentId: apartments[1] }).expect(201);
@@ -154,13 +155,13 @@ describe('iOS compatibility and resource coverage', () => {
   const fixtures = [
     ['deliveries', { company: 'Correios', trackingNumber: 'AB123', receivedAt: now, recipientName: 'Marina', packageType: 'Box' }],
     ['payments', { referenceMonth: '2030-01', amount: 550.10, dueDate: now, paymentMethod: 'pix' }],
-    ['maintenance', { category: 'common_area', title: 'Gate', requestDescription: 'Gate jammed', priority: 'high', requesterName: 'Marina' }],
+    ['maintenance', { category: 'common_area', title: 'Gate', requestDescription: 'Gate jammed', priority: 'high', requesterName: 'staff' }],
     ['reservations', { area: 'party_room', date: '2030-01-01', startTime: '15:00', endTime: '17:00', reservationCode: 'P100', fee: 150, numberOfPeople: 5, residentName: 'Marina' }],
     ['household-members', { name: 'Lucas', relationship: 'Sibling' }],
     ['pets', { name: 'Pipoca', species: 'Dog' }],
     ['vehicles', { licensePlate: 'ABC123', model: 'Hatch', color: 'Blue' }],
     ['notifications', { title: 'Package', body: 'Arrived', type: 'delivery' }],
-    ['community-posts', { title: 'Swap', body: 'Trade books?', category: 'for_sale', authorName: 'Marina', authorApartment: '1' }],
+    ['community-posts', { title: 'Swap', body: 'Trade books?', category: 'for_sale', authorName: 'staff', authorApartment: '1' }],
     ['messages', { text: 'Welcome' }],
     ['documents', { title: 'Rules', category: 'rules', fileType: 'PDF', fileSize: 100 }],
   ] as const;
@@ -169,11 +170,11 @@ describe('iOS compatibility and resource coverage', () => {
     const path = base + '/' + collection;
     const body = collection === 'documents' ? fixture : { ...fixture, apartmentId: apartments[0] };
     const created = await api.post(path).set('Authorization', use('staff')).send(body).expect(201);
-    expect(created.body).toMatchObject(fixture);
+    expect(created.body).toMatchObject(collection === 'deliveries' ? { ...fixture, receivedAt: asOf.toISOString() } : fixture);
     const item = path + '/' + created.body.id;
     const detail = await api.get(item + '?view=ios').set('Authorization', use('resident')).expect(200);
     const iosExpected: Record<string, object> = {
-      deliveries: { carrier: 'Correios', deliveryDate: now, status: 'pending' },
+      deliveries: { carrier: 'Correios', deliveryDate: asOf.toISOString(), status: 'pending' },
       payments: { amount: 550.1, paymentMethod: 'pix' },
       maintenance: { description: 'Gate jammed', category: 'carpentry', status: 'pending', unitNumber: '1' },
       reservations: { facilityName: 'Party Room', reservationDate: '2030-01-01T15:00:00', endTime: '2030-01-01T17:00:00' },
@@ -199,7 +200,7 @@ describe('shared backend rules', () => {
     const path = base + '/visitors';
     const authorization = use('staff');
     const visit = {
-      name: 'Guest', phone: '1234567', arrivalDate: '2035-01-15T12:00:00Z', expirationDate: '2035-01-15T15:00:00Z',
+      name: 'Guest', phone: '11912345678', arrivalDate: '2035-01-15T12:00:00Z', expirationDate: '2035-01-15T14:00:00Z',
       accessCode: runId, visitorType: 'guest',
     };
     for (const apartmentId of apartments) {
@@ -230,21 +231,25 @@ describe('shared backend rules', () => {
   it('allows only staff to set the picked-up status or timestamp on a delivery', async () => {
     const path = base + '/deliveries';
     const pickupAt = '2035-01-15T15:00:00.000Z';
+    const recipient = await db.user.findUniqueOrThrow({ where: { email: emails[0] } });
     const delivery = {
       apartmentId: apartments[0], company: 'Correios', trackingNumber: runId, receivedAt: '2035-01-15T12:00:00Z',
-      recipientName: 'Resident', packageType: 'Box',
+      recipientId: recipient.id, recipientName: 'Resident', packageType: 'Box',
     };
     const administrator = use('administrator');
     const staff = use('staff');
     await api.post(path).set('Authorization', administrator).send({ ...delivery, status: 'picked_up' }).expect(403);
     await api.post(path).set('Authorization', administrator).send({ ...delivery, pickupAt }).expect(403);
     const created = await api.post(path).set('Authorization', administrator).send(delivery).expect(201);
+    expect(created.body.recipientName).toBe(recipient.name);
     const item = path + '/' + created.body.id;
     await api.patch(item).set('Authorization', use('resident')).send({ status: 'picked_up' }).expect(403);
     await api.patch(item).set('Authorization', administrator).send({ status: 'picked_up' }).expect(403);
     await api.patch(item).set('Authorization', administrator).send({ pickupAt }).expect(403);
+    await api.patch(item).set('Authorization', staff).send({ status: 'picked_up', pickupAt }).expect(409);
+    await api.patch(item).set('Authorization', administrator).send({ status: 'ready_for_pickup' }).expect(200);
     const pickedUp = await api.patch(item).set('Authorization', staff).send({ status: 'picked_up', pickupAt }).expect(200);
-    expect(pickedUp.body).toMatchObject({ status: 'picked_up', pickupAt });
+    expect(pickedUp.body).toMatchObject({ status: 'picked_up', pickupAt: asOf.toISOString() });
     await api.patch(item).set('Authorization', administrator).send({ notes: 'Front desk' }).expect(200);
   });
 
@@ -307,5 +312,130 @@ describe('shared backend rules', () => {
     expect(byNumber.body.map((row: { id: string }) => row.id)).toEqual([apartments[1]]);
     const byResident = await api.get(path).set('Authorization', administrator).query({ q: residentName.toUpperCase() }).expect(200);
     expect(byResident.body.map((row: { id: string }) => row.id)).toEqual([apartments[0]]);
+  });
+});
+
+describe('write safety', () => {
+  it('issues server-owned visitor passes without trusting old codes or initial status', async () => {
+    const path = base + '/visitors';
+    const authorization = use('resident');
+    const body = {
+      name: 'Guest', phone: '(11) 91234-5678', arrivalDate: asOf.toISOString(),
+      expirationDate: '2029-12-31T14:00:00.000Z', visitorType: 'guest', accessCode: 'LEGACY', status: 'active',
+    };
+    await api.get(base + '/visitor-policy').set('Authorization', authorization)
+      .expect(200, { durationHours: [1, 2, 4, 8, 12, 24] });
+    for (const [change, code] of [
+      [{ phone: '1234567' }, 'VISITOR_INVALID_PHONE'],
+      [{ arrivalDate: '2029-12-31T11:00:00.000Z' }, 'VISITOR_START_IN_PAST'],
+      [{ expirationDate: '2029-12-31T15:00:00.000Z' }, 'VISITOR_INVALID_DURATION'],
+    ] as const) {
+      const rejected = await api.post(path).set('Authorization', authorization).send({ ...body, ...change }).expect(400);
+      expect(rejected.body.code).toBe(code);
+    }
+    const created = await api.post(path).set('Authorization', authorization).send(body).expect(201);
+    const another = await api.post(path).set('Authorization', authorization).send(body).expect(201);
+    expect(created.body.accessCode).toMatch(/^[A-F0-9]{12}$/);
+    expect(another.body.accessCode).not.toBe(created.body.accessCode);
+    expect(created.body).toMatchObject({
+      status: 'pending', allowedActions: ['cancel'],
+      accessPass: {
+        qrPayload: 'condohub:visitor:v1:' + created.body.accessCode,
+        validFrom: body.arrivalDate, validUntil: body.expirationDate, isValid: true,
+      },
+    });
+    const item = path + '/' + created.body.id;
+    await api.patch(item).set('Authorization', authorization).send({ status: 'active' }).expect(403);
+    await api.patch(item).set('Authorization', use('staff')).send({ status: 'active' }).expect(200);
+    const active = await api.get(path).query({ segment: 'active' }).set('Authorization', authorization).expect(200);
+    expect(active.body.map((pass: { id: string }) => pass.id)).toEqual([created.body.id]);
+    const cancelled = await api.patch(item).set('Authorization', authorization).send({ status: 'cancelled' }).expect(200);
+    expect(cancelled.body).toMatchObject({ status: 'cancelled', allowedActions: [], accessPass: { isValid: false } });
+    const rejected = await api.patch(item).set('Authorization', use('staff')).send({ status: 'active' }).expect(409);
+    expect(rejected.body.code).toBe('VISITOR_INVALID_TRANSITION');
+    const history = await api.get(path).query({ segment: 'history' }).set('Authorization', authorization).expect(200);
+    expect(history.body).toContainEqual(cancelled.body);
+    const expired = await db.visitor.create({
+      data: {
+        name: 'Expired', phone: body.phone, visitorType: 'guest', accessCode: 'OLD', apartmentId: apartments[0],
+        arrivalDate: new Date('2029-12-30T12:00Z'), expirationDate: new Date('2029-12-30T14:00Z'),
+      },
+    });
+    const legacy = await api.get(path + '/' + expired.id).set('Authorization', authorization).expect(200);
+    expect(legacy.body).toMatchObject({ accessCode: 'OLD', allowedActions: [], accessPass: { isValid: false, qrPayload: null } });
+    await api.patch(path + '/' + expired.id).set('Authorization', authorization).send({ status: 'cancelled' }).expect(409);
+  });
+
+  it('derives community authorship and keeps apartment-free posts in staff scope', async () => {
+    const path = base + '/community-posts';
+    const post = { title: 'Community', body: 'Hello', category: 'general' };
+    const legacy = { authorName: 'Impersonated', authorApartment: 'Fake' };
+    const resident = await api.get(base + '/users/me').set('Authorization', use('resident')).expect(200);
+    const [ownUnit, selectedUnit] = await Promise.all(apartments.map((id) => db.apartment.findUniqueOrThrow({ where: { id } })));
+    const local = await api.post(path).set('Authorization', use('resident')).send({ ...post, ...legacy }).expect(201);
+    expect(local.body).toMatchObject({ apartmentId: ownUnit.id, authorName: resident.body.name, authorApartment: ownUnit.number });
+    const scoped = await api.post(path).set('Authorization', use('staff')).send({
+      ...post, ...legacy, apartmentId: apartments[1],
+    }).expect(201);
+    expect(scoped.body).toMatchObject({ apartmentId: selectedUnit.id, authorName: 'staff', authorApartment: selectedUnit.number });
+    const unscoped = await api.post(path).set('Authorization', use('administrator')).send(post).expect(201);
+    expect(unscoped.body).toMatchObject({ apartmentId: null, authorName: 'administrator', authorApartment: '' });
+    const item = path + '/' + unscoped.body.id;
+    await api.get(item).set('Authorization', use('staff')).expect(200);
+    await api.get(item).set('Authorization', use('resident')).expect(404);
+    const list = await api.get(path).set('Authorization', use('resident')).expect(200);
+    expect(list.body.map((row: { id: string }) => row.id)).toEqual([local.body.id]);
+    const reassigned = await api.patch(item).set('Authorization', use('staff')).send({
+      ...legacy, apartmentId: apartments[0],
+    }).expect(200);
+    expect(reassigned.body).toMatchObject({ authorName: 'administrator', authorApartment: ownUnit.number });
+  });
+
+  it('derives maintenance ownership and refuses cancellation after work starts', async () => {
+    const path = base + '/maintenance';
+    const fields = {
+      title: 'Gate', requestDescription: 'Please inspect', category: 'common_area', priority: 'medium',
+      requesterName: 'Forged', status: 'completed', completedAt: '2029-12-28T00:00:00.000Z',
+    };
+    const created = await api.post(path).set('Authorization', use('staff')).send({
+      ...fields, apartmentId: apartments[0],
+    }).expect(201);
+    const item = path + '/' + created.body.id;
+    expect(created.body).toMatchObject({ requesterName: 'staff', status: 'reported', completedAt: null });
+    await api.patch(item).set('Authorization', use('staff')).send({ status: 'in_progress' }).expect(200);
+    const denied = await api.patch(item).set('Authorization', use('resident')).send({ status: 'cancelled' }).expect(409);
+    expect(denied.body.code).toBe('MAINTENANCE_INVALID_TRANSITION');
+    const completed = await api.patch(item).set('Authorization', use('staff')).send({
+      status: 'completed', completedAt: fields.completedAt,
+    }).expect(200);
+    expect(completed.body.completedAt).toBe(asOf.toISOString());
+    await api.patch(item).set('Authorization', use('staff')).send({ status: 'reported' }).expect(409);
+    const reported = await api.post(path).set('Authorization', use('resident')).send(fields).expect(201);
+    await api.patch(path + '/' + reported.body.id).set('Authorization', use('resident')).send({ status: 'cancelled' }).expect(200);
+  });
+
+  it('records unpaid payments once with a server timestamp and privileged actor', async () => {
+    const path = base + '/payments';
+    const legacyDate = '2029-12-15T00:00:00Z';
+    const created = await api.post(path).set('Authorization', use('administrator')).send({
+      apartmentId: apartments[0], referenceMonth: '2030-01', amount: 50, dueDate: '2030-01-15',
+      status: 'paid', paidDate: legacyDate,
+    }).expect(201);
+    expect(created.body).toMatchObject({ status: 'pending', paidDate: null });
+    const item = path + '/' + created.body.id;
+    const missing = await api.patch(item).set('Authorization', use('staff')).send({ status: 'paid' }).expect(400);
+    expect(missing.body.code).toBe('PAYMENT_METHOD_REQUIRED');
+    const request = { status: 'paid', paymentMethod: 'pix', paidDate: legacyDate };
+    const incoming = await Promise.all([use('staff'), use('administrator')].map((authorization) =>
+      api.patch(item).set('Authorization', authorization).send(request).expect(200),
+    ));
+    expect(incoming[0].body).toMatchObject({ status: 'paid', paymentMethod: 'pix', paidDate: asOf.toISOString() });
+    expect(incoming[1].body).toEqual(incoming[0].body);
+    const stored = await db.payment.findUniqueOrThrow({ where: { id: created.body.id } });
+    expect(stored.recordedById).not.toBeNull();
+    expect(incoming[0].body).not.toHaveProperty('recordedById');
+    await api.patch(item).set('Authorization', use('administrator')).send({ status: 'cancelled' }).expect(409);
+    await api.patch(item).set('Authorization', use('administrator')).send({ amount: 60 }).expect(409);
+    await api.delete(item).set('Authorization', use('administrator')).expect(409);
   });
 });

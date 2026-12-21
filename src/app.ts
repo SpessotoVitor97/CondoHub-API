@@ -19,7 +19,7 @@ const settings = z.object({
   }, 'Invalid time zone'),
 }).strict();
 
-export function createApp(db: PrismaClient, jwtSecret: string) {
+export function createApp(db: PrismaClient, jwtSecret: string, now = () => new Date()) {
   const app = express();
   const auth = createAuth(db, jwtSecret);
   app.disable('x-powered-by');
@@ -39,11 +39,10 @@ export function createApp(db: PrismaClient, jwtSecret: string) {
   api.use(auth.requireAuth);
   api.get('/condo/settings', async (req, res) => {
     const { role } = principal(req);
-    if (role !== Role.administrator && role !== Role.resident) throw new HttpError(403, 'Administrator or resident role required');
     const { name, timeZone } = await db.condoSettings.findUniqueOrThrow({
       where: { id: 1 }, select: { name: true, timeZone: true },
     });
-    res.json(role === Role.resident ? { timeZone } : { name, timeZone });
+    res.json(role === Role.administrator ? { name, timeZone } : { timeZone });
   });
   api.put('/condo/settings', async (req, res) => {
     if (principal(req).role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
@@ -51,7 +50,7 @@ export function createApp(db: PrismaClient, jwtSecret: string) {
     await db.condoSettings.upsert({ where: { id: 1 }, update: data, create: { id: 1, ...data } });
     res.json(data);
   });
-  api.use(userRoutes(db), resourceRoutes(db));
+  api.use(userRoutes(db), resourceRoutes(db, now));
   app.use('/api/v1', api);
   app.use((_req, _res, next) => next(new HttpError(404, 'Route not found')));
 
@@ -63,7 +62,7 @@ export function createApp(db: PrismaClient, jwtSecret: string) {
     }
     const known = error instanceof HttpError ? error : handleDatabaseError(error);
     if (known) {
-      res.status(known.status).json({ error: known.message });
+      res.status(known.status).json({ error: known.message, code: known.code });
       return;
     }
     if (error && typeof error === 'object' && 'type' in error) {
