@@ -42,11 +42,14 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/auth/login` | POST | Public; accepts `email` and `password` |
 | `/users/me` | GET, PATCH | Own profile; name, phone, avatar, Face ID flag editable |
 | `/users` | CRUD | Administrator only |
-| `/apartments` | CRUD | Administrator writes; staff read all; residents read their own |
+| `/apartments` | CRUD | Administrator writes; staff read all; residents read their own only |
+| `/apartments/search` | GET | Staff/administrators only; lists apartments or searches by building, unit number, or resident name |
 | `/household-members`, `/pets`, `/vehicles` | CRUD | Staff/administrators or residents of the record's unit |
 | `/visitors` | CRUD | Staff/administrators manage; residents create, edit guest details, cancel, or delete in their own unit |
-| `/deliveries`, `/payments` | CRUD | Staff/administrators manage; residents read their own unit |
+| `/deliveries` | CRUD | Staff/administrators manage; residents read their own unit. Only staff can set `status: "picked_up"` or a pickup timestamp. |
+| `/payments` | CRUD | Staff/administrators manage payment records; residents can only read their own unit's records |
 | `/reservations`, `/maintenance` | CRUD | Staff/administrators manage; residents read/create/cancel in their unit and may edit maintenance request content |
+| `/reservations/availability` | GET | Any authenticated role; returns anonymized booked times across apartments for an amenity and date |
 | `/announcements`, `/documents` | CRUD | Staff/administrators manage; all authenticated accounts can read |
 | `/announcements/:id/read` | PUT | Mark read for the authenticated user |
 | `/notifications` | CRUD | Staff/administrators manage; residents read and change `isRead` for their unit |
@@ -55,6 +58,10 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/condo/settings` | GET, PUT | Administrator only; condo name and time zone |
 
 The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-8601 timestamps. Reservations use `date` as `YYYY-MM-DD` and `startTime`/`endTime` as `HH:mm` in the facility's local time. Payment amounts and reservation fees are stored as decimals and returned as JSON numbers.
+
+- Search apartments with `GET /api/v1/apartments/search?q=marina`. The optional `q` is a case-insensitive substring; omit it to list apartments with `limit` and `offset`.
+- Check amenity availability with `GET /api/v1/reservations/availability?area=pool&date=2030-01-15`. The response is a sorted array of distinct `{ "startTime": "09:00", "endTime": "10:00" }` intervals from pending and confirmed reservations, without reservation, apartment, or resident identifiers. This is a read-only snapshot, not a booking hold.
+- This API does not provide a payment-provider initiation or checkout endpoint. Residents cannot pay by modifying a payment record.
 
 ### iOS compatibility
 
@@ -73,4 +80,4 @@ docker compose --profile test run --rm --build --no-deps \
   api sh -ec 'npm run lint && npm run typecheck && npm run build && npm run db:migrate && npm test'
 ```
 
-GitHub Actions runs these checks using a PostgreSQL service. Integration tests require a database name ending in `_test`.
+GitHub Actions runs one Ubuntu job with a PostgreSQL service on pull requests and pushes to `main`. Integration tests require a database name ending in `_test`.

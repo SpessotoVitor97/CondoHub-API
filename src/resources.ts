@@ -125,6 +125,8 @@ const page = z.object({
   apartmentId: uuid.optional(),
   view,
 }).strict();
+const apartmentSearch = page.extend({ q: text.optional() });
+const availabilityQuery = z.object({ area: z.nativeEnum(ReservationArea), date: dateOnly }).strict();
 
 function filter(resource: Resource, user: Principal, apartmentId?: string): Where {
   if (resource.scope === 'public') {
@@ -210,8 +212,42 @@ function checkResidentFields(req: Request, user: Principal, permission: true | r
   if ('isReported' in req.body && req.body.isReported !== true) throw new HttpError(403, 'Residents can only report posts');
 }
 
+function authorizeDeliveryPickup(user: Principal, data: Where) {
+  if (user.role !== Role.staff && (data.status === DeliveryStatus.picked_up || data.pickupAt instanceof Date)) {
+    throw new HttpError(403, 'Only staff can mark a delivery picked up');
+  }
+}
+
 export function resourceRoutes(db: PrismaClient) {
   const router = Router();
+
+  router.get('/apartments/search', async (req, res) => {
+    if (principal(req).role === Role.resident) throw new HttpError(403, 'Staff or administrator role required');
+    const { q, apartmentId, limit, offset } = apartmentSearch.parse(req.query);
+    const match = q ? { contains: q.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const } : undefined;
+    const apartments = await db.apartment.findMany({
+      where: {
+        id: apartmentId,
+        OR: match ? [
+          { number: match }, { building: match }, { users: { some: { role: Role.resident, name: match } } },
+        ] : undefined,
+      },
+      include: apartmentChildren,
+      take: limit, skip: offset, orderBy: { id: 'asc' },
+    });
+    res.json(apartments);
+  });
+
+  router.get('/reservations/availability', async (req, res) => {
+    const { area, date } = availabilityQuery.parse(req.query);
+    const booked = await db.reservation.findMany({
+      where: { area, date, status: { in: [ReservationStatus.pending, ReservationStatus.confirmed] } },
+      select: { startTime: true, endTime: true },
+      distinct: ['startTime', 'endTime'],
+      orderBy: [{ startTime: 'asc' }, { endTime: 'asc' }],
+    });
+    res.json(booked);
+  });
 
   router.put('/announcements/:id/read', async (req, res) => {
     const announcementId = uuid.parse(req.params.id);
@@ -271,6 +307,7 @@ export function resourceRoutes(db: PrismaClient) {
         }
       }
       const data: Where = resource.schema.strict().parse(body);
+      if (path === 'deliveries') authorizeDeliveryPickup(user, data);
       if (path === 'messages') data.isFromUser = user.role === Role.resident;
       const row = await operations.create({ data, include: includeFor(path, user, 'model') });
       res.location('/api/v1' + collection + '/' + row.id).status(201).json(serialize(path, row, 'model'));
@@ -282,6 +319,7 @@ export function resourceRoutes(db: PrismaClient) {
       const permission = authorizeWrite(resource, user, 'update');
       checkResidentFields(req, user, permission);
       const data: Where = resource.schema.partial().strict().parse(req.body);
+      if (path === 'deliveries') authorizeDeliveryPickup(user, data);
       if (!Object.keys(data).length) throw new HttpError(400, 'At least one field is required');
       const where = { id, AND: [filter(resource, user)] };
       const row = await operations.update({ where, data, include: includeFor(path, user, 'model') });

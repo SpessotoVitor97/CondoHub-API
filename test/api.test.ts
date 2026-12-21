@@ -182,3 +182,101 @@ describe('iOS compatibility and resource coverage', () => {
     await api.get(base + '/apartments/' + apartments[1]).set('Authorization', use('resident')).expect(404);
   });
 });
+
+describe('shared backend rules', () => {
+  it('lets residents read their own payments but not another unit’s payments or write payment records', async () => {
+    const path = base + '/payments';
+    const authorization = use('resident');
+    const payment = { referenceMonth: '2035-01', amount: 120, dueDate: new Date('2035-01-15T00:00:00Z') };
+    const own = await db.payment.create({ data: { ...payment, apartmentId: apartments[0] } });
+    const other = await db.payment.create({ data: { ...payment, apartmentId: apartments[1] } });
+    const list = await api.get(path).set('Authorization', authorization).expect(200);
+    expect(list.body.map((item: { id: string }) => item.id)).toEqual([own.id]);
+    await api.get(path + '/' + own.id).set('Authorization', authorization).expect(200);
+    await api.get(path + '/' + other.id).set('Authorization', authorization).expect(404);
+    await api.post(path).set('Authorization', authorization).send(payment).expect(403);
+    await api.patch(path + '/' + own.id).set('Authorization', authorization).send({ status: 'paid' }).expect(403);
+    await api.delete(path + '/' + own.id).set('Authorization', authorization).expect(403);
+  });
+
+  it('allows only staff to set the picked-up status or timestamp on a delivery', async () => {
+    const path = base + '/deliveries';
+    const pickupAt = '2035-01-15T15:00:00.000Z';
+    const delivery = {
+      apartmentId: apartments[0], company: 'Correios', trackingNumber: runId, receivedAt: '2035-01-15T12:00:00Z',
+      recipientName: 'Resident', packageType: 'Box',
+    };
+    const administrator = use('administrator');
+    const staff = use('staff');
+    await api.post(path).set('Authorization', administrator).send({ ...delivery, status: 'picked_up' }).expect(403);
+    await api.post(path).set('Authorization', administrator).send({ ...delivery, pickupAt }).expect(403);
+    const created = await api.post(path).set('Authorization', administrator).send(delivery).expect(201);
+    const item = path + '/' + created.body.id;
+    await api.patch(item).set('Authorization', use('resident')).send({ status: 'picked_up' }).expect(403);
+    await api.patch(item).set('Authorization', administrator).send({ status: 'picked_up' }).expect(403);
+    await api.patch(item).set('Authorization', administrator).send({ pickupAt }).expect(403);
+    const pickedUp = await api.patch(item).set('Authorization', staff).send({ status: 'picked_up', pickupAt }).expect(200);
+    expect(pickedUp.body).toMatchObject({ status: 'picked_up', pickupAt });
+    await api.patch(item).set('Authorization', administrator).send({ notes: 'Front desk' }).expect(200);
+  });
+
+  it('does not offer public signup and restricts account creation to administrators', async () => {
+    const payload = {
+      name: 'New resident', email: 'no-signup+' + runId + '@condohub.example', password: fixturePassword,
+      phone: '1234567', apartmentId: apartments[0],
+    };
+    await api.post(base + '/auth/signup').send(payload).expect(401);
+    await api.post(base + '/auth/signup').set('Authorization', use('administrator')).send(payload).expect(404);
+    await api.post(base + '/users').send(payload).expect(401);
+    await api.post(base + '/users').set('Authorization', use('resident')).send(payload).expect(403);
+    await api.post(base + '/users').set('Authorization', use('staff')).send(payload).expect(403);
+    await api.post(base + '/users').set('Authorization', use('administrator')).send(payload).expect(201);
+  });
+
+  it('returns only booked times for an amenity across apartments', async () => {
+    const date = new Date('2034-04-17');
+    const reservation = {
+      area: 'pool' as const, date, fee: 0, numberOfPeople: 2, reservationCode: runId, residentName: 'Private name',
+    };
+    await db.reservation.createMany({
+      data: [
+        { ...reservation, apartmentId: apartments[0], status: 'pending', startTime: '09:00', endTime: '10:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'confirmed', startTime: '11:00', endTime: '12:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'cancelled', startTime: '13:00', endTime: '14:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'completed', startTime: '14:00', endTime: '15:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'confirmed', startTime: '09:00', endTime: '10:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'confirmed', area: 'gym', startTime: '15:00', endTime: '16:00' },
+        { ...reservation, apartmentId: apartments[1], status: 'confirmed', date: new Date('2034-04-18'), startTime: '16:00', endTime: '17:00' },
+      ],
+    });
+    const path = base + '/reservations/availability';
+    const query = { area: 'pool', date: '2034-04-17' };
+    await api.get(path).query(query).expect(401);
+    await api.get(path).set('Authorization', use('resident')).query({ ...query, area: 'unknown' }).expect(400);
+    await api.get(path).set('Authorization', use('resident')).query(query).expect(200, [
+      { startTime: '09:00', endTime: '10:00' },
+      { startTime: '11:00', endTime: '12:00' },
+    ]);
+  });
+
+  it('lets staff and administrators list and search apartments without exposing the directory to residents', async () => {
+    const number = '502-' + runId;
+    const residentName = 'Marina ' + runId;
+    await db.apartment.update({ where: { id: apartments[1] }, data: { number } });
+    await db.user.update({ where: { email: emails[0] }, data: { name: residentName } });
+    const path = base + '/apartments/search';
+    await api.get(path).set('Authorization', use('resident')).expect(403);
+    const ownApartments = await api.get(base + '/apartments').set('Authorization', use('resident')).expect(200);
+    expect(ownApartments.body.map((row: { id: string }) => row.id)).toEqual([apartments[0]]);
+    const staff = use('staff');
+    const administrator = use('administrator');
+    const list = await api.get(path).set('Authorization', staff).query({ limit: 1 }).expect(200);
+    expect(list.body).toHaveLength(1);
+    const byBuilding = await api.get(path).set('Authorization', staff).query({ q: runId.toUpperCase() }).expect(200);
+    expect(byBuilding.body.map((row: { id: string }) => row.id).sort()).toEqual([...apartments].sort());
+    const byNumber = await api.get(path).set('Authorization', staff).query({ q: number }).expect(200);
+    expect(byNumber.body.map((row: { id: string }) => row.id)).toEqual([apartments[1]]);
+    const byResident = await api.get(path).set('Authorization', administrator).query({ q: residentName.toUpperCase() }).expect(200);
+    expect(byResident.body.map((row: { id: string }) => row.id)).toEqual([apartments[0]]);
+  });
+});
