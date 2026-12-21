@@ -3,8 +3,6 @@ import { Role } from '../src/generated/prisma/client';
 import { connectDatabase } from '../src/db';
 
 const db = connectDatabase(process.env.DATABASE_URL);
-const unitA = 'cdfd992b-cd56-4cf9-8667-61ebf0c07700';
-const unitB = 'cdfd992b-cd56-4cf9-8667-61ebf0c07701';
 const demoId = (n: number) => 'cdfd992b-cd56-4cf9-8667-' + String(n).padStart(12, '0');
 
 async function main() {
@@ -13,12 +11,12 @@ async function main() {
     throw new Error('Set DEMO_PASSWORD to a development-only password of 12–72 bytes before seeding.');
   }
   const passwordHash = await bcrypt.hash(password, 12);
-  const apartment = { number: '304', building: 'A', floor: 3, parkingSpaces: ['P17'], storageUnit: 'S04' };
-  await db.apartment.upsert({ where: { id: unitA }, update: {}, create: { id: unitA, ...apartment } });
-  await db.apartment.upsert({
-    where: { id: unitB }, update: {},
-    create: { id: unitB, number: '502', building: 'B', floor: 5 },
-  });
+  const seedApartment = (data: { number: string; building: string; floor: number; parkingSpaces?: string[]; storageUnit?: string }) =>
+    db.apartment.upsert({
+      where: { building_number: { building: data.building, number: data.number } }, update: {}, create: data,
+    });
+  const { id: unitA } = await seedApartment({ number: '304', building: 'A', floor: 3, parkingSpaces: ['P17'], storageUnit: 'S04' });
+  await seedApartment({ number: '502', building: 'B', floor: 5 });
   for (const [email, role, name, apartmentId] of [
     ['resident@condohub.example', Role.resident, 'Marina Silva', unitA],
     ['staff@condohub.example', Role.staff, 'Alex Santos', null],
