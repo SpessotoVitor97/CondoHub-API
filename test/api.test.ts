@@ -12,7 +12,8 @@ if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith('_test')) {
 }
 const db = connectDatabase(databaseUrl);
 const asOf = new Date('2029-12-31T12:00:00Z');
-const api = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
+const apiAt = (time: Date) => request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes', () => time));
+const api = apiAt(asOf);
 const base = '/api/v1';
 const fixturePassword = 'LocalIntegrationPassword123';
 const runId = randomUUID();
@@ -226,6 +227,26 @@ describe('shared backend rules', () => {
     await api.post(path).set('Authorization', authorization).send(payment).expect(403);
     await api.patch(path + '/' + own.id).set('Authorization', authorization).send({ status: 'paid' }).expect(403);
     await api.delete(path + '/' + own.id).set('Authorization', authorization).expect(403);
+  });
+
+  it('records the actual receipt time when staff receive an expected delivery', async () => {
+    const path = base + '/deliveries';
+    const staff = use('staff');
+    const recipient = await db.user.findUniqueOrThrow({ where: { email: emails[0] } });
+    const expected = await api.post(path).set('Authorization', staff).send({
+      apartmentId: apartments[0], company: 'Correios', trackingNumber: runId, recipientId: recipient.id, status: 'expected',
+    }).expect(201);
+    expect(expected.body).toMatchObject({ status: 'expected', receivedAt: asOf.toISOString() });
+
+    const item = path + '/' + expected.body.id;
+    const receivedAt = new Date('2029-12-31T13:00:00Z');
+    const received = await apiAt(receivedAt).patch(item).set('Authorization', staff).send({
+      status: 'received', receivedAt: '2029-12-31T12:45:00Z',
+    }).expect(200);
+    expect(received.body).toMatchObject({ status: 'received', receivedAt: receivedAt.toISOString() });
+    const retry = await apiAt(new Date('2029-12-31T14:00:00Z')).patch(item).set('Authorization', staff)
+      .send({ status: 'received' }).expect(200);
+    expect(retry.body.receivedAt).toBe(receivedAt.toISOString());
   });
 
   it('allows only staff to set the picked-up status or timestamp on a delivery', async () => {

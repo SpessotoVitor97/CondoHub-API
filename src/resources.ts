@@ -427,7 +427,6 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
             data.recipientName = await deliveryRecipient(tx, { ...current, ...data });
           }
           delete data.recipientId;
-          delete data.receivedAt;
           updateDelivery(current, data, asOf);
         }
         return delegate.update({ where, data });

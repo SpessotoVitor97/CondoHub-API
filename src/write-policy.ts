@@ -97,6 +97,8 @@ export function wantsPickup(data: Fields) {
 }
 
 export function updateDelivery(row: Fields, data: Fields, now: Date) {
+  delete data.receivedAt;
+  if (row.status === DeliveryStatus.expected && data.status === DeliveryStatus.received) data.receivedAt = now;
   if (!wantsPickup(data)) {
     delete data.pickupAt;
     if (row.status === DeliveryStatus.picked_up && data.status !== undefined) {
