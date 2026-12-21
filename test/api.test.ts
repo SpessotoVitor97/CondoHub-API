@@ -348,9 +348,6 @@ describe('reservation authority', () => {
       [{ endTime: booking.startTime }, 'RESERVATION_INVALID_INTERVAL'],
       [{ numberOfPeople: 11 }, 'RESERVATION_CAPACITY_EXCEEDED'],
       [{ numberOfPeople: 0 }, 'RESERVATION_INVALID_REQUEST'],
-      [{ fee: 0 }, 'RESERVATION_INVALID_REQUEST'],
-      [{ reservationCode: 'client-code' }, 'RESERVATION_INVALID_REQUEST'],
-      [{ status: 'confirmed' }, 'RESERVATION_INVALID_REQUEST'],
     ] as const;
     for (const [changes, code] of invalid) {
       const failure = await api.post(path).set('Authorization', manager()).send({
@@ -373,6 +370,21 @@ describe('reservation authority', () => {
     expect(failure.body.code).toBe('RESERVATION_CAPACITY_EXCEEDED');
     const moved = await api.patch(item).set('Authorization', staff()).send({ area: 'coworking' }).expect(200);
     expect(moved.body).toMatchObject({ fee: 0, feeMinor: 0, reservationCode: created.body.reservationCode });
+  });
+
+  it('ignores stale staff create fields while keeping price and booking code read-only on update', async () => {
+    const fields = { fee: 0, reservationCode: 'client-code', status: 'confirmed' };
+    const created = await api.post(path).set('Authorization', staff()).send({
+      ...booking, ...fields, date: '2030-01-05', apartmentId: apartments[1],
+    }).expect(201);
+    expect(created.body).toMatchObject({ fee: 50, feeMinor: 5000, status: 'pending' });
+    expect(created.body.reservationCode).toMatch(/^[a-f0-9-]{36}$/);
+    const item = path + '/' + created.body.id;
+    for (const body of [{ fee: fields.fee }, { reservationCode: fields.reservationCode }]) {
+      const rejected = await api.patch(item).set('Authorization', staff()).send(body).expect(400);
+      expect(rejected.body.code).toBe('RESERVATION_INVALID_REQUEST');
+    }
+    await api.get(item).set('Authorization', staff()).expect(200, created.body);
   });
 
   it('allows adjacent bookings and rejects concurrent collisions and conflicting moves across apartments', async () => {

@@ -225,9 +225,13 @@ export function reservationRoutes(db: PrismaClient, now: () => Date) {
   router.post(collection, async (req, res) => {
     const user = principal(req);
     if (user.role === Role.resident && !user.apartmentId) throw forbidden();
+    const body = parse(z.looseObject({}), req.body);
+    delete body.fee;
+    delete body.reservationCode;
+    delete body.status;
     const data = user.role === Role.resident
-      ? { ...parse(booking.strict(), req.body), apartmentId: user.apartmentId!, residentName: user.name }
-      : parse(createBooking, req.body);
+      ? { ...parse(booking.strict(), body), apartmentId: user.apartmentId!, residentName: user.name }
+      : parse(createBooking, body);
     const policy = facilities[data.area];
     const schedule = { ...data, numberOfPeople: data.numberOfPeople ?? policy.defaultPartySize };
     const context = await getContext(db, now);
