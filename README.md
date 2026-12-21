@@ -53,6 +53,7 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/announcements`, `/documents` | CRUD | Staff/administrators manage; all authenticated accounts can read |
 | `/announcements/:id/read` | PUT | Mark read for the authenticated user |
 | `/notifications` | CRUD | Staff/administrators manage; residents read and change `isRead` for their unit |
+| `/home/summary`, `/payments/summary`, `/notifications/summary` | GET | Residents: their unit. Staff/administrators: pass a selected `apartmentId` per request. |
 | `/community-posts` | CRUD | Staff/administrators manage; residents read, create and report in their unit |
 | `/messages` | CRUD | Staff/administrators manage; residents read and send in their unit |
 | `/condo/settings` | GET, PUT | Administrators read and update the condo name and time zone; residents can only GET `{ "timeZone": "America/Sao_Paulo" }` |
@@ -63,6 +64,31 @@ The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-860
 - Check amenity availability with `GET /api/v1/reservations/availability?area=pool&date=2030-01-15`. Use the amenity enum value and a `YYYY-MM-DD` date. The iOS client decodes the bare array of distinct `{ "startTime": "09:00", "endTime": "10:00" }` intervals: times are local to the facility (`HH:mm`), sorted, and drawn from pending and confirmed reservations across apartments. No reservation, apartment, or resident identifiers are returned. This is a read-only snapshot, not a booking hold.
 - Staff choose an apartment per action: pass `apartmentId` in a unit-scoped create body or as a list filter. Item actions target the record ID; the API never stores a selected apartment for staff.
 - This API does not provide a payment-provider initiation or checkout endpoint. Residents cannot pay by modifying a payment record.
+
+### Home, totals, and filtered lists
+
+Use `GET /home/summary` for the dashboard instead of downloading whole collections. It returns `apartmentId`, the server snapshot time `asOf`, the facility `timeZone`, `payments`, `unreadNotificationCount`, `unreadAnnouncementCount`, and `activeMaintenanceCount`. It also returns:
+
+- `upcomingItems`: up to two nearest future pending/active visitors, two pending/confirmed reservations whose facility-local end time has not passed, and the earliest future scheduled time on an active maintenance request. The combined list is chronological. Each item has `id`, `kind` (`visitor`, `reservation`, or `maintenance`), `title`, and ISO-8601 `date`; reservations also include `area` for localized display.
+- `pendingDeliveries`: up to two uncollected parcels, newest receipt first. `importantAnnouncement` is the newest Important announcement or `null`; `recentUnreadAnnouncements` contains up to three newest unread announcements. Announcement receipts are personal to the signed-in actor, even when staff switch apartments. Notification reads remain shared by the apartment.
+
+`GET /payments/summary` returns `apartmentId`, `asOf`, `currency` (`BRL`), `outstandingTotalMinor` (integer centavos), `pendingCount`, and `overdueCount`. Home's nested `payments` has the same totals and counts. The balance sums stored `pending` + `overdue` records; the API does not reclassify them based on the due date. `GET /notifications/summary` returns `apartmentId`, `asOf`, and `unreadCount`. Residents cannot request another unit's summary (403); staff and administrators must select an existing unit (400 if missing, 404 if unknown).
+
+Opt in to these list queries with the existing `limit`, `offset`, and `view` parameters. Filters run before pagination. With no new query parameters, list ordering stays by ID and responses stay bare arrays.
+
+| Collection | New query parameters and order |
+| --- | --- |
+| `/visitors` | `segment=upcoming\|active\|history`. Active visits have active status and are within their validity window; upcoming is unexpired pending/active visits not in that active window; history is expired, completed, or cancelled. Earliest arrival first, newest first in history. |
+| `/reservations` | `segment=upcoming\|history`. Pending/confirmed reservations with a facility-local end after now are upcoming; all others are history. Ordered by start, earliest first for upcoming and latest first for history. |
+| `/maintenance` | `segment=active\|history`, `priority`. Active excludes completed/cancelled; newest created first. |
+| `/deliveries` | `segment=pending\|history`, `receivedOn=YYYY-MM-DD` (facility-local), `receivedSince` (inclusive timestamp, or a UTC date). Pending means not picked up; history is picked up. Newest receipt first except history uses pickup time, falling back to receipt. |
+| `/payments` | `segment=outstanding\|history`. Outstanding is pending/overdue, earliest due first. History is paid/cancelled, newest by paid date or, if missing, due date. |
+| `/announcements` | `category`, `unread=true\|false`, `order=newest`. To fetch the highlight, use `category=important&limit=1`. |
+| `/documents` | `category`, `q` (case-insensitive literal substring in title or category), `order=newest`. |
+| `/notifications` | `type`, `unread=true\|false`, `order=newest`. |
+| `/community-posts` | `category`, `order=newest`. Existing visibility is unchanged. |
+
+Domain orders use ascending ID to break ties. Resource collections (not `/users`) and apartment search include `X-Has-More: true|false` and, when the next offset is within the supported range, `X-Next-Offset`. Clients can stop without requesting an empty page, including when the final page is full. Keep the same filters on subsequent requests. Offset pagination is not a snapshot across requests; changes to the underlying list can move items between pages.
 
 ### iOS compatibility
 

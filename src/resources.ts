@@ -7,11 +7,13 @@ import { Request, Router } from 'express';
 import { z } from 'zod';
 import { principal, Principal } from './auth';
 import { clock, dateOnly, dateTime, HttpError, link, longText, money, strings, text, uuid } from './http';
+import { facilityLabels } from './read-data';
+import { listFilters, matchesText, OrderBy, page, pagedRows, parseList, specializedPage, view } from './read-lists';
 
 type Row = Record<string, unknown> & { id: string };
 type Where = Record<string, unknown>;
 type Delegate = {
-  findMany(args: { where: Where; take: number; skip: number; orderBy: { id: 'asc' }; include?: Where }): Promise<Row[]>;
+  findMany(args: { where: Where; take: number; skip: number; orderBy: OrderBy; include?: Where }): Promise<Row[]>;
   findFirst(args: { where: Where; include?: Where }): Promise<Row | null>;
   create(args: { data: Where; include?: Where }): Promise<Row>;
   update(args: { where: Where; data: Where; include?: Where }): Promise<Row>;
@@ -115,16 +117,9 @@ const resources = {
 } satisfies Record<string, Resource>;
 
 const resourceEntries: [string, Resource][] = Object.entries(resources);
-const view = z.enum(['model', 'ios']).default('model');
 const checkViolation = z.object({
   driverAdapterError: z.object({ cause: z.object({ kind: z.literal('postgres'), originalCode: z.literal('23514') }) }),
 });
-const page = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).max(100_000).default(0),
-  apartmentId: uuid.optional(),
-  view,
-}).strict();
 const apartmentSearch = page.extend({ q: text.optional() });
 const availabilityQuery = z.object({ area: z.nativeEnum(ReservationArea), date: dateOnly }).strict();
 
@@ -143,11 +138,6 @@ function filter(resource: Resource, user: Principal, apartmentId?: string): Wher
 
 const reservationFees: Record<ReservationArea, number> = {
   party_room: 150, bbq_area: 100, pool: 0, gym: 0, meeting_room: 50, sports_court: 80, coworking: 0,
-};
-
-const facilityLabels: Record<ReservationArea, string> = {
-  pool: 'Swimming Pool', party_room: 'Party Room', gym: 'Gym', sports_court: 'Sports Court',
-  bbq_area: 'BBQ Area', meeting_room: 'Meeting Room', coworking: 'Coworking',
 };
 
 function serialize(path: string, row: Row, requestedView: z.infer<typeof view>) {
@@ -218,13 +208,13 @@ function authorizeDeliveryPickup(user: Principal, data: Where) {
   }
 }
 
-export function resourceRoutes(db: PrismaClient) {
+export function resourceRoutes(db: PrismaClient, now: () => Date) {
   const router = Router();
 
   router.get('/apartments/search', async (req, res) => {
     if (principal(req).role === Role.resident) throw new HttpError(403, 'Staff or administrator role required');
     const { q, apartmentId, limit, offset } = apartmentSearch.parse(req.query);
-    const match = q ? { contains: q.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const } : undefined;
+    const match = q ? matchesText(q) : undefined;
     const apartments = await db.apartment.findMany({
       where: {
         id: apartmentId,
@@ -233,9 +223,9 @@ export function resourceRoutes(db: PrismaClient) {
         ] : undefined,
       },
       include: apartmentChildren,
-      take: limit, skip: offset, orderBy: { id: 'asc' },
+      take: limit + 1, skip: offset, orderBy: { id: 'asc' },
     });
-    res.json(apartments);
+    res.json(pagedRows(res, apartments, { limit, offset }));
   });
 
   router.get('/reservations/availability', async (req, res) => {
@@ -268,12 +258,15 @@ export function resourceRoutes(db: PrismaClient) {
 
     router.get(collection, async (req, res) => {
       const user = principal(req);
-      const query = page.parse(req.query);
-      const records = await operations.findMany({
-        where: filter(resource, user, query.apartmentId), take: query.limit, skip: query.offset, orderBy: { id: 'asc' },
+      const query = parseList(path, req.query);
+      const scope = filter(resource, user, query.apartmentId);
+      const asOf = now();
+      const { where, orderBy } = listFilters(path, query, user.id, asOf);
+      const records = await specializedPage(db, path, query, scope.apartmentId, asOf) ?? await operations.findMany({
+        where: { ...scope, ...where }, take: query.limit + 1, skip: query.offset, orderBy,
         include: includeFor(path, user, query.view),
       });
-      res.json(records.map((row) => serialize(path, row, query.view)));
+      res.json(pagedRows(res, records, query).map((row) => serialize(path, row, query.view)));
     });
 
     router.get(item, async (req, res) => {
