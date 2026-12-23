@@ -7,7 +7,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { principal, Principal } from './auth';
 import { dateTime, HttpError, link, longText, money, page, pagedRows, strings, text, uuid, view } from './http';
-import { durationHours, issueVisitorPass, liveVisitorStatuses, updateDelivery, updateMaintenance, updatePayment, updateVisitor, visitorPass, wantsPickup } from './write-policy';
+import { listFilters, matchesText, parseList, specializedPage } from './read-lists';
+import { durationHours, issueVisitorPass, updateDelivery, updateMaintenance, updatePayment, updateVisitor, visitorPass, wantsPickup } from './write-policy';
 
 type Row = Record<string, unknown> & { id: string };
 type Where = Record<string, unknown>;
@@ -113,7 +114,6 @@ const checkViolation = z.object({
   driverAdapterError: z.object({ cause: z.object({ kind: z.literal('postgres'), originalCode: z.literal('23514') }) }),
 });
 const apartmentSearch = page.extend({ q: text.optional() });
-const visitorPage = page.extend({ segment: z.enum(['upcoming', 'active', 'history']).optional() });
 const guardedTables: Record<string, string | undefined> = {
   visitors: '"Visitor"', maintenance: '"MaintenanceRequest"', deliveries: '"Delivery"', payments: '"Payment"',
 };
@@ -209,17 +209,6 @@ async function deliveryRecipient(db: Prisma.TransactionClient, data: Where) {
   return matches[0].name;
 }
 
-function visitorSegment(segment: z.infer<typeof visitorPage>['segment'], now: Date): Where {
-  if (segment === 'upcoming') return { status: { in: liveVisitorStatuses }, expirationDate: { gte: now }, NOT: {
-    status: VisitorStatus.active, arrivalDate: { lte: now },
-  } };
-  if (segment === 'active') return { status: VisitorStatus.active, arrivalDate: { lte: now }, expirationDate: { gte: now } };
-  if (segment === 'history') return { OR: [
-    { status: { in: [VisitorStatus.cancelled, VisitorStatus.completed] } }, { expirationDate: { lt: now } },
-  ] };
-  return {};
-}
-
 async function lockRow(tx: Prisma.TransactionClient, table: string, id: string) {
   await tx.$queryRaw`SELECT id FROM ${Prisma.raw(table)} WHERE id = ${id}::uuid FOR UPDATE`;
 }
@@ -232,7 +221,7 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
   router.get('/apartments/search', async (req, res) => {
     if (principal(req).role === Role.resident) throw new HttpError(403, 'Staff or administrator role required');
     const { q, apartmentId, limit, offset } = apartmentSearch.parse(req.query);
-    const match = q ? { contains: q.replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const } : undefined;
+    const match = q ? matchesText(q) : undefined;
     const apartments = await db.apartment.findMany({
       where: {
         id: apartmentId,
@@ -265,13 +254,12 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
 
     router.get(collection, async (req, res) => {
       const user = principal(req);
-      const query = path === 'visitors' ? visitorPage.parse(req.query) : { ...page.parse(req.query), segment: undefined };
-      const { segment } = query;
+      const query = parseList(path, req.query);
+      const scope = filter(resource, user, query.apartmentId);
       const asOf = now();
-      const records = await operations.findMany({
-        where: { ...filter(resource, user, query.apartmentId), ...visitorSegment(segment, asOf) },
-        take: query.limit + 1, skip: query.offset,
-        orderBy: segment ? [{ arrivalDate: segment === 'history' ? 'desc' : 'asc' }, { id: 'asc' }] : { id: 'asc' },
+      const { where, orderBy } = listFilters(path, query, user.id, asOf);
+      const records = await specializedPage(db, path, query, scope.apartmentId) ?? await operations.findMany({
+        where: { ...scope, ...where }, take: query.limit + 1, skip: query.offset, orderBy,
         include: includeFor(path, user, query.view),
       });
       res.json(pagedRows(res, records, query).map((row) => serialize(path, row, query.view, user.role, asOf)));

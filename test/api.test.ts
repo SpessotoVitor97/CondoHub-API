@@ -679,3 +679,262 @@ describe('reservation authority', () => {
     }
   });
 });
+
+describe('dashboard and efficient reads', () => {
+  const asOf = new Date('2030-01-02T01:00:00Z');
+  const dashboard = request(createApp(db, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
+  const [own, other] = [randomUUID(), randomUUID()];
+  const home = base + '/home/summary';
+  const payments = base + '/payments';
+  const notifications = base + '/notifications';
+  let resident: string;
+  let previousZone: string;
+  const date = (time: string) => new Date('2030-01-02T' + time + ':00Z');
+  const ids = (rows: { id: string }[]) => rows.map(({ id }) => id);
+
+  beforeAll(async () => {
+    const { timeZone } = await db.condoSettings.findUniqueOrThrow({
+      where: { id: 1 }, select: { timeZone: true },
+    });
+    previousZone = timeZone;
+    await db.condoSettings.update({ where: { id: 1 }, data: { timeZone: 'America/New_York' } });
+    await db.apartment.createMany({ data: [
+      { id: own, building: runId, number: '3', floor: 3 }, { id: other, building: runId, number: '4', floor: 4 },
+    ] });
+    const email = 'dashboard+' + runId + '@condohub.example';
+    await db.user.create({ data: {
+      email, name: 'Dashboard resident', apartmentId: own, phone: '1234567', passwordHash: await bcrypt.hash(fixturePassword, 4),
+    } });
+    const login = await dashboard.post(base + '/auth/login').send({ email, password: fixturePassword }).expect(200);
+    resident = 'Bearer ' + login.body.accessToken;
+  });
+
+  afterAll(async () => {
+    try {
+      await db.reservation.deleteMany({ where: { apartmentId: { in: [own, other] } } });
+    } finally {
+      await db.condoSettings.update({ where: { id: 1 }, data: { timeZone: previousZone } });
+    }
+  });
+
+  it('scopes dashboards and totals, and ranks bounded Home items in facility time', async () => {
+    const staff = use('staff');
+    await dashboard.get(home).expect(401);
+    await dashboard.get(home).set('Authorization', staff).expect(400);
+    await dashboard.get(home).set('Authorization', staff).query({ apartmentId: randomUUID() }).expect(404);
+    await dashboard.get(home).set('Authorization', resident).query({ apartmentId: other }).expect(403);
+    const before = await dashboard.get(home).set('Authorization', resident).expect(200);
+    const notice = await db.announcement.create({
+      data: { title: runId, body: 'Notice', category: 'important', createdAt: asOf },
+    });
+    try {
+      const payment = { apartmentId: own, referenceMonth: '2030-01' };
+      const [overdue, pending, paid, cancelled] = await db.payment.createManyAndReturn({ data: [
+        { ...payment, amount: 0.1, status: 'overdue', dueDate: date('00:00') },
+        { ...payment, amount: 0.2, status: 'pending', dueDate: date('00:30') },
+        { ...payment, amount: 3, status: 'paid', dueDate: date('02:00'), paidDate: date('00:45') },
+        { ...payment, amount: 4, status: 'cancelled', dueDate: date('01:00') },
+        { ...payment, amount: 20, apartmentId: other, dueDate: date('00:00') },
+      ] });
+      await db.appNotification.createMany({ data: [
+        { apartmentId: own, title: 'Unread', body: 'Notice', type: 'general' },
+        { apartmentId: own, title: 'Read', body: 'Notice', type: 'general', isRead: true },
+        { apartmentId: other, title: 'Other', body: 'Notice', type: 'general' },
+      ] });
+      const reservation = {
+        apartmentId: own, area: 'gym', date: new Date('2030-01-01'), reservationCode: runId,
+        fee: 0, numberOfPeople: 1, residentName: 'Resident',
+      } as const;
+      const [ongoing, ended] = await db.reservation.createManyAndReturn({ data: [
+        { ...reservation, startTime: '19:45', endTime: '20:15' },
+        { ...reservation, area: 'pool', startTime: '19:00', endTime: '20:00' },
+      ] });
+      const visit = { apartmentId: own, name: 'Visitor', phone: '1234567890', visitorType: 'guest', accessCode: 'private' } as const;
+      const [far, nearest, next, active, expired] = await db.visitor.createManyAndReturn({ data: [
+        { ...visit, arrivalDate: date('03:00'), expirationDate: date('04:00') },
+        { ...visit, arrivalDate: date('01:10'), expirationDate: date('02:00') },
+        { ...visit, arrivalDate: date('01:20'), expirationDate: date('02:00') },
+        { ...visit, arrivalDate: date('00:30'), expirationDate: date('01:10'), status: 'active' },
+        { ...visit, arrivalDate: date('00:15'), expirationDate: date('00:45') },
+      ] });
+      const maintenance = {
+        apartmentId: own, category: 'security', title: 'Repair', requestDescription: 'Repair', priority: 'high', requesterName: 'Resident',
+      } as const;
+      const [unscheduled, scheduled, past, complete] = await db.maintenanceRequest.createManyAndReturn({ data: [
+        maintenance,
+        { ...maintenance, scheduledAt: date('01:15'), status: 'scheduled' },
+        { ...maintenance, scheduledAt: date('00:50') },
+        { ...maintenance, scheduledAt: date('01:05'), status: 'completed' },
+      ] });
+      const delivery = { apartmentId: own, company: 'Post', trackingNumber: runId, recipientName: 'Resident', packageType: 'Box' };
+      const [uncollected, collected, legacyPickup, nextDay] = await db.delivery.createManyAndReturn({ data: [
+        { ...delivery, receivedAt: date('00:15') },
+        { ...delivery, receivedAt: date('00:30'), status: 'picked_up', pickupAt: date('01:15') },
+        { ...delivery, receivedAt: date('02:10'), status: 'picked_up' },
+        { ...delivery, receivedAt: date('05:00') },
+      ] });
+
+      const balance = { currency: 'BRL', outstandingTotalMinor: 30, pendingCount: 1, overdueCount: 1 };
+      const summary = await dashboard.get(home).set('Authorization', resident).expect(200);
+      expect(summary.body).toMatchObject({
+        apartmentId: own, asOf: asOf.toISOString(), timeZone: 'America/New_York', payments: balance,
+        unreadNotificationCount: 1, unreadAnnouncementCount: before.body.unreadAnnouncementCount + 1, activeMaintenanceCount: 3,
+        importantAnnouncement: { id: notice.id, isRead: false },
+      });
+      expect(summary.body.upcomingItems).toEqual([
+        { id: ongoing.id, kind: 'reservation', area: 'gym', title: 'Gym', date: date('00:45').toISOString() },
+        { id: nearest.id, kind: 'visitor', title: 'Visitor', date: date('01:10').toISOString() },
+        { id: scheduled.id, kind: 'maintenance', title: 'Repair', date: date('01:15').toISOString() },
+        { id: next.id, kind: 'visitor', title: 'Visitor', date: date('01:20').toISOString() },
+      ]);
+      expect(ids(summary.body.pendingDeliveries)).toEqual([nextDay.id, uncollected.id]);
+      await dashboard.put(base + '/announcements/' + notice.id + '/read').set('Authorization', resident).expect(204);
+      const read = await dashboard.get(home).set('Authorization', resident).expect(200);
+      expect(read.body).toMatchObject({ importantAnnouncement: { id: notice.id, isRead: true }, unreadAnnouncementCount: before.body.unreadAnnouncementCount });
+      expect(ids(read.body.recentUnreadAnnouncements)).not.toContain(notice.id);
+      const staffSummary = await dashboard.get(home).set('Authorization', staff).query({ apartmentId: other }).expect(200);
+      expect(staffSummary.body).toMatchObject({
+        apartmentId: other, payments: { outstandingTotalMinor: 2000 }, activeMaintenanceCount: 0,
+        upcomingItems: [], importantAnnouncement: { id: notice.id, isRead: false },
+      });
+      await dashboard.get(home).set('Authorization', staff).query({ apartmentId: own }).expect(200);
+      await dashboard.get(payments + '/summary').set('Authorization', resident).expect(200, { apartmentId: own, asOf: asOf.toISOString(), ...balance });
+      await dashboard.get(notifications + '/summary').set('Authorization', staff).query({ apartmentId: own })
+        .expect(200, { apartmentId: own, asOf: asOf.toISOString(), unreadCount: 1 });
+
+      const list = async (collection: string, query: object) =>
+        (await dashboard.get(base + '/' + collection).set('Authorization', resident).query(query).expect(200)).body;
+      expect(ids(await list('payments', { segment: 'outstanding' }))).toEqual([overdue.id, pending.id]);
+      expect(ids(await list('payments', { segment: 'history' }))).toEqual([cancelled.id, paid.id]);
+      expect(await list('payments', { segment: 'history', apartmentId: other })).toEqual([]);
+      expect(await list('reservations', { segment: 'upcoming', view: 'ios' })).toEqual([
+        expect.objectContaining({ id: ongoing.id, facilityName: 'Gym', reservationDate: '2030-01-01T19:45:00' }),
+      ]);
+      expect(ids(await list('reservations', { segment: 'history' }))).toEqual([ended.id]);
+      expect(ids(await list('visitors', { segment: 'upcoming' }))).toEqual([nearest.id, next.id, far.id]);
+      const visitorPage = await dashboard.get(base + '/visitors').set('Authorization', resident)
+        .query({ segment: 'upcoming', limit: 1 }).expect(200).expect('X-Has-More', 'true').expect('X-Next-Offset', '1');
+      expect(ids(visitorPage.body)).toEqual([nearest.id]);
+      expect(ids(await list('visitors', { segment: 'active' }))).toEqual([active.id]);
+      expect(ids(await list('visitors', { segment: 'history' }))).toEqual([expired.id]);
+      expect(ids(await list('maintenance', { segment: 'active', priority: 'high' })).sort()).toEqual([unscheduled.id, scheduled.id, past.id].sort());
+      expect(ids(await list('maintenance', { segment: 'history' }))).toEqual([complete.id]);
+      expect(ids(await list('deliveries', { segment: 'pending', receivedOn: '2030-01-01' }))).toEqual([uncollected.id]);
+      expect(ids(await list('deliveries', { segment: 'history', receivedOn: '2030-01-01', receivedSince: date('00:30').toISOString() })))
+        .toEqual([legacyPickup.id, collected.id]);
+      expect(await list('notifications', { unread: 'false' })).toEqual([expect.objectContaining({ title: 'Read' })]);
+    } finally {
+      await db.announcement.delete({ where: { id: notice.id } });
+    }
+  });
+
+  it('compares reservation and delivery cutoffs as instants in a non-UTC database session', async () => {
+    const url = new URL(databaseUrl);
+    url.searchParams.set('options', '-c timezone=America/Los_Angeles');
+    const nonUtc = connectDatabase(url.toString());
+    const api = request(createApp(nonUtc, 'integration-test-only-secret-with-at-least-32-bytes', () => asOf));
+    const authorization = use('staff');
+    const reservation = await db.reservation.create({ data: {
+      apartmentId: other, area: 'sports_court', date: new Date('2030-01-01'), reservationCode: runId,
+      startTime: '19:45', endTime: '20:15', fee: 0, numberOfPeople: 1, residentName: 'Resident',
+    } });
+    const delivery = await db.delivery.create({ data: {
+      apartmentId: other, company: 'Post', trackingNumber: runId, recipientName: 'Resident', packageType: 'Box',
+      receivedAt: date('01:00'), status: 'picked_up',
+    } });
+    try {
+      expect(await nonUtc.$queryRaw`SELECT current_setting('TimeZone') AS zone`).toEqual([{ zone: 'America/Los_Angeles' }]);
+      const upcoming = await api.get(base + '/reservations').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'upcoming', limit: 1 }).expect(200).expect('X-Has-More', 'false');
+      const received = await api.get(base + '/deliveries').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'history', receivedSince: '2030-01-01T20:00:00-05:00' }).expect(200);
+      expect.soft(ids(upcoming.body)).toEqual([reservation.id]);
+      expect.soft(ids(received.body)).toEqual([delivery.id]);
+    } finally {
+      await nonUtc.$disconnect();
+      await db.reservation.delete({ where: { id: reservation.id } });
+      await db.delivery.delete({ where: { id: delivery.id } });
+    }
+  });
+
+  it('uses the default facility time zone for reads before condo settings are configured', async () => {
+    const authorization = use('staff');
+    const settings = await db.condoSettings.delete({ where: { id: 1 } });
+    const reservation = await db.reservation.create({ data: {
+      apartmentId: other, area: 'gym', date: new Date('2030-01-01'), reservationCode: runId,
+      startTime: '21:45', endTime: '22:15', fee: 0, numberOfPeople: 1, residentName: 'Resident',
+    } });
+    const delivery = await db.delivery.create({ data: {
+      apartmentId: other, company: 'Post', trackingNumber: runId, recipientName: 'Resident', packageType: 'Box',
+      receivedAt: date('02:59'),
+    } });
+    try {
+      const summary = await dashboard.get(home).set('Authorization', authorization).query({ apartmentId: other });
+      const upcoming = await dashboard.get(base + '/reservations').set('Authorization', authorization)
+        .query({ apartmentId: other, segment: 'upcoming' });
+      const received = await dashboard.get(base + '/deliveries').set('Authorization', authorization)
+        .query({ apartmentId: other, receivedOn: '2030-01-01' });
+      expect.soft(summary.status).toBe(200);
+      expect.soft(upcoming.status).toBe(200);
+      expect.soft(received.status).toBe(200);
+      expect(summary.body).toMatchObject({ timeZone: 'America/Sao_Paulo', upcomingItems: [
+        { id: reservation.id, date: date('00:45').toISOString() },
+      ] });
+      expect(ids(upcoming.body)).toEqual([reservation.id]);
+      expect(ids(received.body)).toEqual([delivery.id]);
+    } finally {
+      await db.condoSettings.create({ data: settings });
+      await db.reservation.delete({ where: { id: reservation.id } });
+      await db.delivery.delete({ where: { id: delivery.id } });
+    }
+  });
+
+  it('filters before paging with fixed tie-breakers and retains bare legacy feeds', async () => {
+    const [first, second] = [randomUUID(), randomUUID()].sort();
+    const doc = { category: 'rules', date: asOf, fileType: 'PDF', fileSize: 50 } as const;
+    const excluded = randomUUID();
+    await db.document.createMany({ data: [
+      { ...doc, id: first, title: runId + '% first' },
+      { ...doc, id: second, title: runId + '% second' },
+      { ...doc, id: excluded, title: runId + ' not a literal match', date: date('02:00') },
+    ] });
+    const announcements = await db.announcement.createManyAndReturn({ data: [
+      { title: 'Earlier', body: 'Notice', category: 'community', createdAt: asOf },
+      { title: 'Recent', body: 'Notice', category: 'community', createdAt: date('02:00') },
+    ] });
+    const post = { title: 'Test', body: 'Post', category: 'general', authorName: 'Resident', authorApartment: '3' } as const;
+    const [olderPost, newerPost] = await db.communityPost.createManyAndReturn({ data: [
+      { ...post, apartmentId: own, createdAt: asOf },
+      { ...post, apartmentId: own, createdAt: date('01:10') },
+      { ...post, apartmentId: other, createdAt: date('02:00') },
+      { ...post, apartmentId: own, category: 'for_sale', createdAt: date('02:00') },
+    ] });
+    try {
+      const documents = base + '/documents';
+      const query = { q: runId + '%', category: 'rules', limit: 1 };
+      const firstPage = await dashboard.get(documents).set('Authorization', resident).query(query)
+        .expect(200).expect('X-Has-More', 'true').expect('X-Next-Offset', '1');
+      const lastPage = await dashboard.get(documents).set('Authorization', resident).query({ ...query, offset: 1 })
+        .expect(200).expect('X-Has-More', 'false');
+      expect(lastPage.headers['x-next-offset']).toBeUndefined();
+      expect(ids(firstPage.body)).toEqual([first]);
+      expect(ids(lastPage.body)).toEqual([second]);
+      const legacy = await dashboard.get(documents).set('Authorization', resident).expect(200);
+      expect(Array.isArray(legacy.body)).toBe(true);
+      expect(ids(legacy.body)).toEqual(ids(legacy.body).sort());
+      const path = base + '/announcements';
+      await dashboard.put(path + '/' + announcements[1].id + '/read').set('Authorization', resident).expect(204);
+      const list = (authorization: string) => dashboard.get(path).set('Authorization', authorization)
+        .query({ category: 'community', unread: 'true', limit: 1 }).expect(200);
+      expect(ids((await list(resident)).body)).toEqual([announcements[0].id]);
+      expect(ids((await list(use('staff'))).body)).toEqual([announcements[1].id]);
+      const community = await dashboard.get(base + '/community-posts').set('Authorization', resident)
+        .query({ category: 'general', order: 'newest' }).expect(200);
+      expect(ids(community.body)).toEqual([newerPost.id, olderPost.id]);
+      await dashboard.get(notifications).set('Authorization', resident).query({ unread: 'yes' }).expect(400);
+    } finally {
+      await db.announcement.deleteMany({ where: { id: { in: ids(announcements) } } });
+      await db.document.deleteMany({ where: { id: { in: [first, second, excluded] } } });
+    }
+  });
+});

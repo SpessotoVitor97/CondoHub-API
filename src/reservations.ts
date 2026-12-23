@@ -13,7 +13,7 @@ function facility(id: ReservationArea, label: string, opensAt: string, closesAt:
   };
 }
 
-const facilities = {
+export const facilities = {
   party_room: facility('party_room', 'Party Room', '09:00', '23:00', 50, 15000),
   bbq_area: facility('bbq_area', 'BBQ Area', '10:00', '22:00', 30, 10000),
   pool: facility('pool', 'Swimming Pool', '06:00', '22:00', 20, 0),
@@ -146,7 +146,7 @@ function serialize(row: Reservation & Times, { timeZone, asOf }: Context, user: 
   return model;
 }
 
-function selectBookings(where: Prisma.Sql, { timeZone }: Context) {
+export function selectBookings(where: Prisma.Sql, timeZone: string) {
   return Prisma.sql`
     SELECT "Reservation".*,
       ${zoned(Prisma.sql`"date"`, Prisma.sql`"startTime"`, timeZone)} AS "startsAt",
@@ -154,6 +154,9 @@ function selectBookings(where: Prisma.Sql, { timeZone }: Context) {
     FROM "Reservation" WHERE ${where}
   `;
 }
+
+export const upcomingReservation = (asOf: Date) =>
+  Prisma.sql`"status" IN ('pending', 'confirmed') AND "endsAt" > ${asOf.toISOString()}::timestamptz`;
 
 async function write<T>(fn: () => Promise<T>) {
   try {
@@ -192,11 +195,11 @@ export function reservationRoutes(db: PrismaClient, now: () => Date) {
     const user = principal(req);
     const { apartmentId, limit, offset, segment, view } = parse(reservationPage, req.query);
     const context = await getContext(db, now);
-    const upcoming = Prisma.sql`"status" IN ('pending', 'confirmed') AND "endsAt" > ${context.asOf.toISOString()}::timestamptz`;
+    const upcoming = upcomingReservation(context.asOf);
     const where = segment === 'upcoming' ? upcoming : segment === 'history' ? Prisma.sql`NOT (${upcoming})` : Prisma.sql`TRUE`;
     const order = segment === 'upcoming' ? Prisma.sql`"startsAt" ASC,` : segment === 'history' ? Prisma.sql`"startsAt" DESC,` : Prisma.empty;
     const rows = await db.$queryRaw<(Reservation & Times)[]>`
-      SELECT * FROM (${selectBookings(scope(user, apartmentId), context)}) AS bookings
+      SELECT * FROM (${selectBookings(scope(user, apartmentId), context.timeZone)}) AS bookings
       WHERE ${where} ORDER BY ${order} id ASC LIMIT ${limit + 1} OFFSET ${offset}
     `;
     res.json(pagedRows(res, rows, { limit, offset }).map((row) => serialize(row, context, user, view)));
@@ -208,7 +211,7 @@ export function reservationRoutes(db: PrismaClient, now: () => Date) {
     const query = parse(z.object({ view }).strict(), req.query);
     const context = await getContext(db, now);
     const [row] = await db.$queryRaw<(Reservation & Times)[]>(
-      selectBookings(Prisma.sql`id = ${id}::uuid AND ${scope(user)}`, context),
+      selectBookings(Prisma.sql`id = ${id}::uuid AND ${scope(user)}`, context.timeZone),
     );
     if (!row) throw notFound();
     res.json(serialize(row, context, user, query.view));
