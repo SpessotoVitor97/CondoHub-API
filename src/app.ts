@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { createAuth, principal } from './auth';
 import { HttpError, text } from './http';
 import { handleDatabaseError, resourceRoutes } from './resources';
+import { reservationRoutes } from './reservations';
+import { normalizeNamedTimeZone } from './time-zone';
 import { userRoutes } from './users';
 
 const settings = z.object({
@@ -39,18 +41,25 @@ export function createApp(db: PrismaClient, jwtSecret: string, now = () => new D
   api.use(auth.requireAuth);
   api.get('/condo/settings', async (req, res) => {
     const { role } = principal(req);
-    const { name, timeZone } = await db.condoSettings.findUniqueOrThrow({
+    const { name, timeZone: stored } = await db.condoSettings.findUniqueOrThrow({
       where: { id: 1 }, select: { name: true, timeZone: true },
     });
+    const timeZone = normalizeNamedTimeZone(stored);
     res.json(role === Role.administrator ? { name, timeZone } : { timeZone });
   });
   api.put('/condo/settings', async (req, res) => {
     if (principal(req).role !== Role.administrator) throw new HttpError(403, 'Administrator role required');
-    const data = settings.parse(req.body);
+    const { name, timeZone: requested } = settings.parse(req.body);
+    const timeZone = normalizeNamedTimeZone(requested);
+    if (!/^[+-]/.test(timeZone)) {
+      const [supported] = await db.$queryRaw<{ name: string }[]>`SELECT name FROM pg_timezone_names WHERE name = ${timeZone}`;
+      if (!supported) throw new HttpError(400, 'Unsupported condo time zone', 'CONDO_UNSUPPORTED_TIME_ZONE');
+    }
+    const data = { name, timeZone };
     await db.condoSettings.upsert({ where: { id: 1 }, update: data, create: { id: 1, ...data } });
     res.json(data);
   });
-  api.use(userRoutes(db), resourceRoutes(db, now));
+  api.use(userRoutes(db), reservationRoutes(db, now), resourceRoutes(db, now));
   app.use('/api/v1', api);
   app.use((_req, _res, next) => next(new HttpError(404, 'Route not found')));
 

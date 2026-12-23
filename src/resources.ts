@@ -1,12 +1,12 @@
 import {
   AnnouncementCategory, CommunityCategory, DeliveryStatus, DocumentCategory, MaintenanceCategory,
   MaintenancePriority, MaintenanceStatus, NotificationType, PaymentMethod, PaymentStatus, Prisma,
-  PrismaClient, ReservationArea, ReservationStatus, Role, VisitorStatus, VisitorType,
+  PrismaClient, Role, VisitorStatus, VisitorType,
 } from './generated/prisma/client';
 import { Router } from 'express';
 import { z } from 'zod';
 import { principal, Principal } from './auth';
-import { clock, dateOnly, dateTime, HttpError, link, longText, money, strings, text, uuid } from './http';
+import { dateTime, HttpError, link, longText, money, page, pagedRows, strings, text, uuid, view } from './http';
 import { durationHours, issueVisitorPass, liveVisitorStatuses, updateDelivery, updateMaintenance, updatePayment, updateVisitor, visitorPass, wantsPickup } from './write-policy';
 
 type Row = Record<string, unknown> & { id: string };
@@ -73,15 +73,6 @@ const resources = {
       status: z.nativeEnum(PaymentStatus).optional(), paymentMethod: z.nativeEnum(PaymentMethod).nullable().optional(),
     }),
   },
-  reservations: {
-    model: 'reservation', scope: 'unit',
-    resident: { create: ['area', 'date', 'startTime', 'endTime', 'numberOfPeople', 'notes'], update: ['status'] },
-    schema: z.object({
-      ...unit, area: z.nativeEnum(ReservationArea), date: dateOnly, startTime: clock, endTime: clock,
-      status: z.nativeEnum(ReservationStatus).optional(), reservationCode: text, fee: money,
-      numberOfPeople: z.number().int().min(1).max(1000), residentName: text, notes: nullableText,
-    }),
-  },
   maintenance: {
     model: 'maintenanceRequest', scope: 'unit',
     resident: { create: ['category', 'title', 'requestDescription', 'priority', 'photos'], update: ['title', 'requestDescription', 'photos', 'status'] },
@@ -118,18 +109,10 @@ const resources = {
 } satisfies Record<string, Resource>;
 
 const resourceEntries: [string, Resource][] = Object.entries(resources);
-const view = z.enum(['model', 'ios']).default('model');
 const checkViolation = z.object({
   driverAdapterError: z.object({ cause: z.object({ kind: z.literal('postgres'), originalCode: z.literal('23514') }) }),
 });
-const page = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).max(100_000).default(0),
-  apartmentId: uuid.optional(),
-  view,
-}).strict();
 const apartmentSearch = page.extend({ q: text.optional() });
-const availabilityQuery = z.object({ area: z.nativeEnum(ReservationArea), date: dateOnly }).strict();
 const visitorPage = page.extend({ segment: z.enum(['upcoming', 'active', 'history']).optional() });
 const guardedTables: Record<string, string | undefined> = {
   visitors: '"Visitor"', maintenance: '"MaintenanceRequest"', deliveries: '"Delivery"', payments: '"Payment"',
@@ -148,15 +131,6 @@ function filter(resource: Resource, user: Principal, apartmentId?: string): Wher
   return { [key]: user.apartmentId };
 }
 
-const reservationFees: Record<ReservationArea, number> = {
-  party_room: 150, bbq_area: 100, pool: 0, gym: 0, meeting_room: 50, sports_court: 80, coworking: 0,
-};
-
-const facilityLabels: Record<ReservationArea, string> = {
-  pool: 'Swimming Pool', party_room: 'Party Room', gym: 'Gym', sports_court: 'Sports Court',
-  bbq_area: 'BBQ Area', meeting_room: 'Meeting Room', coworking: 'Coworking',
-};
-
 function serialize(path: string, row: Row, requestedView: z.infer<typeof view>, role: Role, now: Date) {
   const { reads, apartment, ...data } = row;
   if (path === 'announcements') return { ...data, isRead: Array.isArray(reads) && reads.length > 0 };
@@ -164,19 +138,6 @@ function serialize(path: string, row: Row, requestedView: z.infer<typeof view>, 
   if (path === 'payments') {
     delete data.recordedById;
     return { ...data, amount: Number(data.amount) };
-  }
-  if (path === 'reservations') {
-    const date = (data.date as Date).toISOString().slice(0, 10);
-    const model = { ...data, date, fee: Number(data.fee) };
-    if (requestedView === 'ios') {
-      return {
-        ...model,
-        facilityName: facilityLabels[data.area as ReservationArea],
-        reservationDate: date + 'T' + data.startTime + ':00',
-        endTime: date + 'T' + data.endTime + ':00',
-      };
-    }
-    return model;
   }
   if (requestedView === 'ios' && path === 'deliveries') {
     return {
@@ -280,20 +241,9 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
         ] : undefined,
       },
       include: apartmentChildren,
-      take: limit, skip: offset, orderBy: { id: 'asc' },
+      take: limit + 1, skip: offset, orderBy: { id: 'asc' },
     });
-    res.json(apartments);
-  });
-
-  router.get('/reservations/availability', async (req, res) => {
-    const { area, date } = availabilityQuery.parse(req.query);
-    const booked = await db.reservation.findMany({
-      where: { area, date, status: { in: [ReservationStatus.pending, ReservationStatus.confirmed] } },
-      select: { startTime: true, endTime: true },
-      distinct: ['startTime', 'endTime'],
-      orderBy: [{ startTime: 'asc' }, { endTime: 'asc' }],
-    });
-    res.json(booked);
+    res.json(pagedRows(res, apartments, { limit, offset }));
   });
 
   router.put('/announcements/:id/read', async (req, res) => {
@@ -320,11 +270,11 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
       const asOf = now();
       const records = await operations.findMany({
         where: { ...filter(resource, user, query.apartmentId), ...visitorSegment(segment, asOf) },
-        take: query.limit, skip: query.offset,
+        take: query.limit + 1, skip: query.offset,
         orderBy: segment ? [{ arrivalDate: segment === 'history' ? 'desc' : 'asc' }, { id: 'asc' }] : { id: 'asc' },
         include: includeFor(path, user, query.view),
       });
-      res.json(records.map((row) => serialize(path, row, query.view, user.role, asOf)));
+      res.json(pagedRows(res, records, query).map((row) => serialize(path, row, query.view, user.role, asOf)));
     });
 
     router.get(item, async (req, res) => {
@@ -358,14 +308,7 @@ export function resourceRoutes(db: PrismaClient, now = () => new Date()) {
         delete body.createdAt;
       }
       checkResidentFields(body, user, permission);
-      if (user.role === Role.resident) {
-        body.apartmentId = user.apartmentId;
-        if (path === 'reservations') {
-          body.residentName = user.name;
-          body.fee = reservationFees[z.nativeEnum(ReservationArea).parse(body.area)];
-          body.reservationCode = crypto.randomUUID();
-        }
-      }
+      if (user.role === Role.resident) body.apartmentId = user.apartmentId;
       const data: Where = resource.schema.strict().parse(body);
       const asOf = now();
       if (path === 'visitors') issueVisitorPass(data, asOf);

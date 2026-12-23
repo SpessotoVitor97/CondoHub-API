@@ -46,9 +46,9 @@ async function main() {
       where: { id: demoId(3) }, update: {},
       create: { id: demoId(3), referenceMonth: todayLabel.slice(0, 7), amount: 580.50, dueDate: tomorrow, apartmentId: unitA },
     }),
-    db.reservation.upsert({
-      where: { id: demoId(4) }, update: {},
-      create: { id: demoId(4), area: 'pool', date: inTwoDays, startTime: '14:00', endTime: '16:00', reservationCode: 'POOL304', fee: 0, numberOfPeople: 4, residentName: 'Marina Silva', apartmentId: unitA },
+    db.reservation.createMany({
+      skipDuplicates: true,
+      data: { id: demoId(4), area: 'pool', date: inTwoDays, startTime: '14:00', endTime: '16:00', reservationCode: 'POOL304', fee: 0, numberOfPeople: 4, residentName: 'Marina Silva', apartmentId: unitA },
     }),
     db.maintenanceRequest.upsert({
       where: { id: demoId(5) }, update: {},
