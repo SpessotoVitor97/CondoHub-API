@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import { z } from 'zod';
 import { createAuth, principal } from './auth';
 import { HttpError, text } from './http';
+import { paymentCheckoutRoutes } from './payment-checkout';
 import { handleDatabaseError, resourceRoutes } from './resources';
 import { reservationRoutes } from './reservations';
 import { normalizeNamedTimeZone } from './time-zone';
@@ -59,7 +60,7 @@ export function createApp(db: PrismaClient, jwtSecret: string, now = () => new D
     await db.condoSettings.upsert({ where: { id: 1 }, update: data, create: { id: 1, ...data } });
     res.json(data);
   });
-  api.use(userRoutes(db), reservationRoutes(db, now), resourceRoutes(db, now));
+  api.use(userRoutes(db), reservationRoutes(db, now), paymentCheckoutRoutes(db, now), resourceRoutes(db, now));
   app.use('/api/v1', api);
   app.use((_req, _res, next) => next(new HttpError(404, 'Route not found')));
 

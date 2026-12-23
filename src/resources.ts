@@ -7,6 +7,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { principal, Principal } from './auth';
 import { dateTime, HttpError, link, longText, money, page, pagedRows, strings, text, uuid, view } from './http';
+import { serializePayment } from './payment-checkout';
 import { durationHours, issueVisitorPass, liveVisitorStatuses, updateDelivery, updateMaintenance, updatePayment, updateVisitor, visitorPass, wantsPickup } from './write-policy';
 
 type Row = Record<string, unknown> & { id: string };
@@ -135,10 +136,7 @@ function serialize(path: string, row: Row, requestedView: z.infer<typeof view>, 
   const { reads, apartment, ...data } = row;
   if (path === 'announcements') return { ...data, isRead: Array.isArray(reads) && reads.length > 0 };
   if (path === 'visitors') return visitorPass(data, role, now);
-  if (path === 'payments') {
-    delete data.recordedById;
-    return { ...data, amount: Number(data.amount) };
-  }
+  if (path === 'payments') return serializePayment(data);
   if (requestedView === 'ios' && path === 'deliveries') {
     return {
       ...data,

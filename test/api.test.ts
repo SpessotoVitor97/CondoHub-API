@@ -233,6 +233,82 @@ describe('shared backend rules', () => {
     await api.delete(path + '/' + own.id).set('Authorization', authorization).expect(403);
   });
 
+  it('settles an overdue payment once on concurrent mock checkout and returns the original result on retry', async () => {
+    const payment = await db.payment.create({ data: {
+      apartmentId: apartments[0], referenceMonth: '2035-02', amount: 120.25, dueDate: asOf, status: 'overdue',
+    } });
+    const path = base + '/payments/' + payment.id + '/pay';
+    const authorization = use('resident');
+    const [first, concurrent] = await Promise.all(['pix', 'credit_card'].map((paymentMethod) =>
+      api.post(path).set('Authorization', authorization).send({ paymentMethod }).expect(200)));
+    expect(first.body).toMatchObject({
+      id: payment.id, amount: 120.25, status: 'paid', paidDate: asOf.toISOString(),
+      mock: true, mockTransactionId: expect.stringMatching(/^mock-/),
+    });
+    expect(['pix', 'credit_card']).toContain(first.body.paymentMethod);
+    expect(concurrent.body).toEqual(first.body);
+    const later = apiAt(new Date('2030-01-01'));
+    await later.post(path).set('Authorization', authorization)
+      .send({ paymentMethod: 'bank_slip', mockOutcome: 'declined' }).expect(200, first.body);
+    const { id: actor } = await db.user.findUniqueOrThrow({ where: { email: emails[0] } });
+    expect(await db.payment.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({
+      paidDate: asOf, recordedById: actor, mockTransactionId: first.body.mockTransactionId,
+      paymentMethod: first.body.paymentMethod,
+    });
+    const record = await api.get(base + '/payments/' + payment.id).set('Authorization', authorization).expect(200);
+    expect(record.body).not.toHaveProperty('recordedById');
+    expect(record.body).not.toHaveProperty('mockTransactionId');
+  });
+
+  it('simulates a decline without changing the payment and lets the resident try again', async () => {
+    const payment = await db.payment.create({ data: {
+      apartmentId: apartments[0], referenceMonth: '2035-03', amount: 120, dueDate: asOf,
+    } });
+    const path = base + '/payments/' + payment.id + '/pay';
+    const authorization = use('resident');
+    const declined = await api.post(path).set('Authorization', authorization)
+      .send({ paymentMethod: 'bank_slip', mockOutcome: 'declined' }).expect(402);
+    expect(declined.body).toMatchObject({ mock: true, code: 'MOCK_PAYMENT_DECLINED' });
+    expect(await db.payment.findUniqueOrThrow({ where: { id: payment.id } })).toMatchObject({
+      status: 'pending', paidDate: null, paymentMethod: null, recordedById: null, mockTransactionId: null,
+    });
+    const paid = await api.post(path).set('Authorization', authorization).send({ paymentMethod: 'bank_slip' }).expect(200);
+    expect(paid.body).toMatchObject({ status: 'paid', paymentMethod: 'bank_slip', mock: true });
+    await api.patch(base + '/payments/' + payment.id).set('Authorization', use('staff'))
+      .send({ amount: 121 }).expect(409).expect(({ body }) => expect(body.code).toBe('PAYMENT_ALREADY_RECORDED'));
+    await apiAt(new Date('2030-01-01')).patch(base + '/payments/' + payment.id).set('Authorization', use('staff'))
+      .send({ status: 'paid', paymentMethod: 'bank_slip' }).expect(200).expect(({ body }) => expect(body.paidDate).toBe(asOf.toISOString()));
+    await api.post(path).set('Authorization', authorization).send({ paymentMethod: 'bank_slip' }).expect(200, paid.body);
+  });
+
+  it('scopes mock checkout to resident-owned unpaid records and validates the request', async () => {
+    const path = base + '/payments/';
+    const authorization = use('resident');
+    const payment = { referenceMonth: '2035-04', amount: 120, dueDate: asOf };
+    const [other, cancelled, paid, own] = await db.payment.createManyAndReturn({ data: [
+      { ...payment, apartmentId: apartments[1] },
+      { ...payment, apartmentId: apartments[0], status: 'cancelled' },
+      { ...payment, apartmentId: apartments[0], status: 'paid' },
+      { ...payment, apartmentId: apartments[0] },
+    ] });
+    const payload = { paymentMethod: 'pix' };
+    await api.post(path + own.id + '/pay').send(payload).expect(401);
+    for (const role of ['staff', 'administrator'] as const) {
+      await api.post(path + own.id + '/pay').set('Authorization', use(role)).send(payload).expect(403);
+    }
+    for (const id of [other.id, randomUUID()]) {
+      await api.post(path + id + '/pay').set('Authorization', authorization).send(payload)
+        .expect(404).expect(({ body }) => expect(body.code).toBe('PAYMENT_NOT_FOUND'));
+    }
+    for (const id of [cancelled.id, paid.id]) {
+      await api.post(path + id + '/pay').set('Authorization', authorization).send(payload)
+        .expect(409).expect(({ body }) => expect(body.code).toBe('PAYMENT_NOT_PAYABLE'));
+    }
+    await api.post(path + own.id + '/pay').set('Authorization', authorization)
+      .send({ ...payload, amount: 1 }).expect(400);
+    expect(await db.payment.findUniqueOrThrow({ where: { id: other.id } })).toMatchObject({ status: 'pending' });
+  });
+
   it('records the actual receipt time when staff receive an expected delivery', async () => {
     const path = base + '/deliveries';
     const staff = use('staff');
