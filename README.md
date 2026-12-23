@@ -48,6 +48,7 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/visitors` | CRUD | Staff/administrators manage; residents create, edit guest details, cancel, or delete in their own unit |
 | `/deliveries` | CRUD | Staff/administrators manage; residents read their own unit. Only staff can set `status: "picked_up"` or a pickup timestamp. |
 | `/payments` | CRUD | Staff/administrators manage payment records; residents can only read their own unit's records |
+| `/payments/:id/pay` | POST | **Mock only.** Residents simulate payment of a pending or overdue record for their own apartment. |
 | `/reservations`, `/maintenance` | CRUD | Staff/administrators manage; residents read/create/cancel in their unit and may edit maintenance request content |
 | `/reservation-areas` | GET | Any authenticated role; shared catalog with local opening windows, capacity, price, default party size, and booking options |
 | `/reservations/availability` | GET | Any authenticated role; returns anonymized booked times across apartments for an amenity and date |
@@ -62,7 +63,14 @@ The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-860
 
 - Search apartments with `GET /api/v1/apartments/search?q=marina`. The optional `q` is a case-insensitive substring; omit it to list apartments with `limit` and `offset`.
 - Staff choose an apartment per action: pass `apartmentId` in a unit-scoped create body or as a list filter. Item actions target the record ID; the API never stores a selected apartment for staff.
-- This API does not provide a payment-provider initiation or checkout endpoint. Residents cannot pay by modifying a payment record.
+
+### Mock payment checkout
+
+This is a development simulation, not a payment provider. It makes no external calls, accepts no card or banking details, and never charges or moves money. Residents still cannot create, edit, or delete payment records directly.
+
+- Send `POST /api/v1/payments/:id/pay` with `{ "paymentMethod": "pix" }`. The supported methods are `pix`, `credit_card`, and `bank_slip`; all three simulate success by default.
+- An approved checkout returns `200` with the usual payment fields, `status: "paid"`, the server's `paidDate`, `mock: true`, and a `mockTransactionId`. The server stores the authenticated actor. Retrying an already successful checkout returns the original transaction, method and paid time, including during concurrent retries. A privileged edit to settlement details invalidates the old mock checkout result.
+- Send `"mockOutcome": "declined"` alongside the method to simulate a decline. It returns `402 MOCK_PAYMENT_DECLINED` with `mock: true` and leaves the record unchanged. A record that is cancelled or was paid outside mock checkout returns `409 PAYMENT_NOT_PAYABLE`; a missing or out-of-unit record returns `404 PAYMENT_NOT_FOUND`.
 
 ### Reservation contract
 

@@ -237,6 +237,8 @@ model Payment {
   paidDate       DateTime? @db.Timestamptz(3)
   status         PaymentStatus @default(pending)
   paymentMethod  PaymentMethod?
+  mockTransactionId String?
+  mockPaidById   String? @db.Uuid
   apartmentId    String @db.Uuid
   apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
 

@@ -127,7 +127,11 @@ function filter(resource: Resource, user: Principal, apartmentId?: string): Wher
 function serialize(path: string, row: Row, requestedView: z.infer<typeof view>) {
   const { reads, apartment, ...data } = row;
   if (path === 'announcements') return { ...data, isRead: Array.isArray(reads) && reads.length > 0 };
-  if (path === 'payments') return { ...data, amount: Number(data.amount) };
+  if (path === 'payments') {
+    delete data.mockPaidById;
+    delete data.mockTransactionId;
+    return { ...data, amount: Number(data.amount) };
+  }
   if (requestedView === 'ios' && path === 'deliveries') {
     return {
       ...data,
@@ -266,6 +270,10 @@ export function resourceRoutes(db: PrismaClient) {
       const data: Where = resource.schema.partial().strict().parse(req.body);
       if (path === 'deliveries') authorizeDeliveryPickup(user, data);
       if (!Object.keys(data).length) throw new HttpError(400, 'At least one field is required');
+      if (path === 'payments' && ['status', 'amount', 'paidDate', 'paymentMethod', 'apartmentId'].some((field) => field in data)) {
+        data.mockTransactionId = null;
+        data.mockPaidById = null;
+      }
       const where = { id, AND: [filter(resource, user)] };
       const row = await operations.update({ where, data, include: includeFor(path, user, 'model') });
       res.json(serialize(path, row, 'model'));
