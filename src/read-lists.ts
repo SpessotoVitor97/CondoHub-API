@@ -1,28 +1,18 @@
-import { Response } from 'express';
 import { z } from 'zod';
 import {
   AnnouncementCategory, CommunityCategory, DocumentCategory, MaintenancePriority,
   NotificationType, PaymentStatus, Prisma, PrismaClient, VisitorStatus,
 } from './generated/prisma/client';
-import { dateOnly, dateTime, text, uuid } from './http';
+import { dateOnly, dateTime, page, text } from './http';
 import {
-  activeMaintenance, announcementRead, condoTimeZone, liveVisitors, outstandingPayments, reservationSchedule,
-  sqlApartment, sqlZone, uncollectedDeliveries, upcomingReservation,
+  activeMaintenance, announcementRead, liveVisitors, outstandingPayments, sqlApartment, uncollectedDeliveries,
 } from './read-data';
+import { condoTimeZone, zoneParameter } from './time-zone';
 
-export const view = z.enum(['model', 'ios']).default('model');
-const maxOffset = 100_000;
-export const page = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(50),
-  offset: z.coerce.number().int().min(0).max(maxOffset).default(0),
-  apartmentId: uuid.optional(),
-  view,
-}).strict();
 const unread = z.enum(['true', 'false']).transform((value) => value === 'true').optional();
 const newest = z.literal('newest').optional();
 const params = {
   visitors: { segment: z.enum(['upcoming', 'active', 'history']).optional() },
-  reservations: { segment: z.enum(['upcoming', 'history']).optional() },
   maintenance: { segment: z.enum(['active', 'history']).optional(), priority: z.nativeEnum(MaintenancePriority).optional() },
   deliveries: {
     segment: z.enum(['pending', 'history']).optional(), receivedOn: dateOnly.optional(), receivedSince: dateTime.optional(),
@@ -51,13 +41,6 @@ type Row = Record<string, unknown> & { id: string };
 
 export function parseList(path: string, raw: unknown): ListQuery {
   return page.extend(params[path as keyof typeof params] ?? {}).parse(raw);
-}
-
-export function pagedRows<T>(res: Response, rows: T[], { limit, offset }: Pick<ListQuery, 'limit' | 'offset'>) {
-  const more = rows.length > limit;
-  res.set('X-Has-More', String(more));
-  if (more && offset + limit <= maxOffset) res.set('X-Next-Offset', String(offset + limit));
-  return rows.slice(0, limit);
 }
 
 export function matchesText(value: string) {
@@ -111,7 +94,7 @@ export function listFilters(path: string, query: ListQuery, userId: string, asOf
   return { where: {}, orderBy: [{ id: 'asc' }] satisfies OrderBy };
 }
 
-export async function specializedPage(db: PrismaClient, path: string, query: ListQuery, apartmentId: unknown, asOf: Date) {
+export async function specializedPage(db: PrismaClient, path: string, query: ListQuery, apartmentId: unknown) {
   const { segment, receivedOn, receivedSince, limit, offset } = query;
   const pagination = Prisma.sql`LIMIT ${limit + 1} OFFSET ${offset}`;
   if (path === 'payments' && segment === 'history') return db.$queryRaw<Row[]>`
@@ -122,23 +105,11 @@ export async function specializedPage(db: PrismaClient, path: string, query: Lis
     const status = segment === 'history' ? Prisma.sql`AND status = 'picked_up'` :
       segment === 'pending' ? Prisma.sql`AND status <> 'picked_up'` : Prisma.empty;
     const since = receivedSince ? Prisma.sql`AND "receivedAt" >= ${receivedSince.toISOString()}::timestamptz` : Prisma.empty;
-    const on = receivedOn ? Prisma.sql`AND timezone(${sqlZone(await condoTimeZone(db))}, "receivedAt")::date = ${receivedOn.toISOString().slice(0, 10)}::date` : Prisma.empty;
+    const on = receivedOn ? Prisma.sql`AND timezone(${zoneParameter(await condoTimeZone(db))}, "receivedAt")::date = ${receivedOn.toISOString().slice(0, 10)}::date` : Prisma.empty;
     const order = segment === 'history' ? Prisma.sql`coalesce("pickupAt", "receivedAt")` : Prisma.sql`"receivedAt"`;
     return db.$queryRaw<Row[]>`
       SELECT * FROM "Delivery" WHERE ${sqlApartment(apartmentId)} ${status} ${since} ${on}
       ORDER BY ${order} DESC, id ${pagination}
-    `;
-  }
-  if (path === 'reservations' && segment) {
-    const timeZone = await condoTimeZone(db);
-    const upcoming = upcomingReservation(asOf);
-    const where = segment === 'upcoming' ? upcoming : Prisma.sql`NOT (${upcoming})`;
-    const order = segment === 'upcoming' ? Prisma.sql`ASC` : Prisma.sql`DESC`;
-    return db.$queryRaw<Row[]>`
-      ${reservationSchedule(apartmentId, timeZone)}
-      SELECT "Reservation".* FROM (SELECT id, "startsAt" FROM schedule WHERE ${where}) AS selected
-      JOIN "Reservation" USING (id)
-      ORDER BY "startsAt" ${order}, id ${pagination}
     `;
   }
 }

@@ -3,6 +3,8 @@ import {
 } from './generated/prisma/client';
 import { Principal } from './auth';
 import { HttpError } from './http';
+import { facilities, selectBookings, upcomingReservation } from './reservations';
+import { condoTimeZone } from './time-zone';
 
 export const outstandingPayments = [PaymentStatus.pending, PaymentStatus.overdue];
 export const activeMaintenance = [
@@ -10,11 +12,6 @@ export const activeMaintenance = [
 ];
 export const liveVisitors = [VisitorStatus.pending, VisitorStatus.active];
 export const uncollectedDeliveries = { not: DeliveryStatus.picked_up };
-
-export const facilityLabels: Record<ReservationArea, string> = {
-  pool: 'Swimming Pool', party_room: 'Party Room', gym: 'Gym', sports_court: 'Sports Court',
-  bbq_area: 'BBQ Area', meeting_room: 'Meeting Room', coworking: 'Coworking',
-};
 
 export const announcementRead = (userId: string, unread: boolean) =>
   unread ? { reads: { none: { userId } } } : { reads: { some: { userId } } };
@@ -47,35 +44,10 @@ export async function paymentTotals(db: Prisma.TransactionClient, apartmentId: s
 export const unreadNotifications = (db: Prisma.TransactionClient, apartmentId: string) =>
   db.appNotification.count({ where: { apartmentId, isRead: false } });
 
-export async function condoTimeZone(db: Prisma.TransactionClient) {
-  const settings = await db.condoSettings.findUnique({ where: { id: 1 }, select: { timeZone: true } });
-  const timeZone = settings?.timeZone ?? 'America/Sao_Paulo';
-  return new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
-}
-
-export function sqlZone(timeZone: string) {
-  return /^[+-]/.test(timeZone) ? Prisma.sql`${timeZone}::interval` : Prisma.sql`${timeZone}::text`;
-}
-
 export function sqlApartment(apartmentId: unknown) {
   if (typeof apartmentId === 'string') return Prisma.sql`"apartmentId" = ${apartmentId}::uuid`;
   return apartmentId === undefined ? Prisma.sql`TRUE` : Prisma.sql`FALSE`;
 }
-
-export function reservationSchedule(apartmentId: unknown, timeZone: string) {
-  const zone = sqlZone(timeZone);
-  return Prisma.sql`
-    WITH schedule AS (
-      SELECT id, area, status,
-        timezone(${zone}, date + "startTime"::time) AS "startsAt",
-        timezone(${zone}, date + "endTime"::time) AS "endsAt"
-      FROM "Reservation" WHERE ${sqlApartment(apartmentId)}
-    )
-  `;
-}
-
-export const upcomingReservation = (asOf: Date) =>
-  Prisma.sql`status IN ('pending', 'confirmed') AND "endsAt" > ${asOf.toISOString()}::timestamptz`;
 
 export async function homeSummary(db: Prisma.TransactionClient, apartmentId: string, userId: string, asOf: Date) {
   const timeZone = await condoTimeZone(db);
@@ -96,8 +68,8 @@ export async function homeSummary(db: Prisma.TransactionClient, apartmentId: str
       orderBy: [{ arrivalDate: 'asc' }, { id: 'asc' }], take: 2, select: { id: true, name: true, arrivalDate: true },
     }),
     db.$queryRaw<{ id: string; area: ReservationArea; startsAt: Date }[]>`
-      ${reservationSchedule(apartmentId, timeZone)}
-      SELECT id, area, "startsAt" FROM schedule WHERE ${upcomingReservation(asOf)}
+      SELECT id, area, "startsAt" FROM (${selectBookings(sqlApartment(apartmentId), timeZone)}) AS bookings
+      WHERE ${upcomingReservation(asOf)}
       ORDER BY "startsAt", id LIMIT 2
     `,
     db.maintenanceRequest.findFirst({
@@ -116,7 +88,7 @@ export async function homeSummary(db: Prisma.TransactionClient, apartmentId: str
   ]);
   const upcomingItems = [
     ...visitors.map(({ id, name, arrivalDate }) => ({ id, kind: 'visitor', title: name, date: arrivalDate })),
-    ...reservations.map(({ id, area, startsAt }) => ({ id, kind: 'reservation', area, title: facilityLabels[area], date: startsAt })),
+    ...reservations.map(({ id, area, startsAt }) => ({ id, kind: 'reservation', area, title: facilities[area].label, date: startsAt })),
     ...(scheduled?.scheduledAt ? [{ id: scheduled.id, kind: 'maintenance', title: scheduled.title, date: scheduled.scheduledAt }] : []),
   ].sort((a, b) => a.date.getTime() - b.date.getTime() || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
   const { reads, ...importantAnnouncement } = important ?? {};
