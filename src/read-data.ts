@@ -1,16 +1,16 @@
 import {
-  AnnouncementCategory, DeliveryStatus, MaintenanceStatus, PaymentStatus, Prisma, ReservationArea, Role, VisitorStatus,
+  AnnouncementCategory, DeliveryStatus, MaintenanceStatus, PaymentStatus, Prisma, ReservationArea, Role,
 } from './generated/prisma/client';
 import { Principal } from './auth';
 import { HttpError } from './http';
 import { facilities, selectBookings, upcomingReservation } from './reservations';
 import { condoTimeZone } from './time-zone';
+import { liveVisitorStatuses } from './write-policy';
 
 export const outstandingPayments = [PaymentStatus.pending, PaymentStatus.overdue];
 export const activeMaintenance = [
   MaintenanceStatus.reported, MaintenanceStatus.under_review, MaintenanceStatus.scheduled, MaintenanceStatus.in_progress,
 ];
-export const liveVisitors = [VisitorStatus.pending, VisitorStatus.active];
 export const uncollectedDeliveries = { not: DeliveryStatus.picked_up };
 
 export const announcementRead = (userId: string, unread: boolean) =>
@@ -64,7 +64,7 @@ export async function homeSummary(db: Prisma.TransactionClient, apartmentId: str
     db.announcement.count({ where: unread }),
     db.maintenanceRequest.count({ where: maintenance }),
     db.visitor.findMany({
-      where: { apartmentId, status: { in: liveVisitors }, arrivalDate: { gte: asOf } },
+      where: { apartmentId, status: { in: liveVisitorStatuses }, arrivalDate: { gte: asOf } },
       orderBy: [{ arrivalDate: 'asc' }, { id: 'asc' }], take: 2, select: { id: true, name: true, arrivalDate: true },
     }),
     db.$queryRaw<{ id: string; area: ReservationArea; startsAt: Date }[]>`

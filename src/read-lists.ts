@@ -5,9 +5,10 @@ import {
 } from './generated/prisma/client';
 import { dateOnly, dateTime, page, text } from './http';
 import {
-  activeMaintenance, announcementRead, liveVisitors, outstandingPayments, sqlApartment, uncollectedDeliveries,
+  activeMaintenance, announcementRead, outstandingPayments, sqlApartment, uncollectedDeliveries,
 } from './read-data';
 import { condoTimeZone, zoneParameter } from './time-zone';
+import { liveVisitorStatuses } from './write-policy';
 
 const unread = z.enum(['true', 'false']).transform((value) => value === 'true').optional();
 const newest = z.literal('newest').optional();
@@ -50,7 +51,7 @@ export function matchesText(value: string) {
 const orderBy = (field: string, direction: 'asc' | 'desc'): OrderBy => [{ [field]: direction }, { id: 'asc' }];
 
 function visitorFilter(segment: ListFields['segment'], asOf: Date) {
-  if (segment === 'upcoming') return { status: { in: liveVisitors }, expirationDate: { gte: asOf }, NOT: {
+  if (segment === 'upcoming') return { status: { in: liveVisitorStatuses }, expirationDate: { gte: asOf }, NOT: {
     status: VisitorStatus.active, arrivalDate: { lte: asOf },
   } };
   if (segment === 'active') return { status: VisitorStatus.active, arrivalDate: { lte: asOf }, expirationDate: { gte: asOf } };
