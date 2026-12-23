@@ -204,6 +204,7 @@ model Visitor {
   expirationDate DateTime @db.Timestamptz(3)
   vehicle        String?
   accessCode     String
+  passIssued     Boolean @default(false)
   status         VisitorStatus @default(pending)
   visitorType    VisitorType
   notes          String?
@@ -237,8 +238,8 @@ model Payment {
   paidDate       DateTime? @db.Timestamptz(3)
   status         PaymentStatus @default(pending)
   paymentMethod  PaymentMethod?
+  recordedById   String? @db.Uuid
   mockTransactionId String?
-  mockPaidById   String? @db.Uuid
   apartmentId    String @db.Uuid
   apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
 
@@ -335,8 +336,8 @@ model CommunityPost {
   createdAt       DateTime @default(now()) @db.Timestamptz(3)
   isReported      Boolean @default(false)
   imageUrl        String?
-  apartmentId     String @db.Uuid
-  apartment       Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
+  apartmentId     String? @db.Uuid
+  apartment       Apartment? @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
 
   @@index([apartmentId])
 }
