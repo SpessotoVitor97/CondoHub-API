@@ -3,8 +3,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { principal, Principal } from './auth';
 import { Prisma, PrismaClient, Reservation, ReservationArea, ReservationStatus, Role } from './generated/prisma/client';
-import { clock, dateOnly, HttpError, page, text, uuid, view } from './http';
-import { normalizeNamedTimeZone } from './time-zone';
+import { clock, dateOnly, HttpError, page, pagedRows, text, uuid, view } from './http';
+import { condoTimeZone, zoneParameter } from './time-zone';
 
 function facility(id: ReservationArea, label: string, opensAt: string, closesAt: string, capacity: number, feeMinor: number) {
   return {
@@ -64,20 +64,13 @@ function forbidden() {
 }
 
 async function getContext(db: Db, now: () => Date): Promise<Context> {
-  const settings = await db.condoSettings.findUnique({ where: { id: 1 }, select: { timeZone: true } });
-  return { timeZone: normalizeNamedTimeZone(settings?.timeZone ?? 'America/Sao_Paulo'), asOf: now() };
+  return { timeZone: await condoTimeZone(db), asOf: now() };
 }
 
 function scope(user: Principal, apartmentId?: string) {
   const unit = user.role === Role.resident ? user.apartmentId : apartmentId;
   if (user.role === Role.resident && (!unit || (apartmentId && unit !== apartmentId))) return Prisma.sql`FALSE`;
   return unit ? Prisma.sql`"apartmentId" = ${unit}::uuid` : Prisma.sql`TRUE`;
-}
-
-function zoneParameter(timeZone: string) {
-  if (!/^[+-]/.test(timeZone)) return Prisma.sql`${timeZone}::text`;
-  const offset = new Intl.DateTimeFormat('en', { timeZone }).resolvedOptions().timeZone;
-  return Prisma.sql`${offset}::interval`;
 }
 
 function zoned(date: Prisma.Sql, time: Prisma.Sql, timeZone: string) {
@@ -199,14 +192,14 @@ export function reservationRoutes(db: PrismaClient, now: () => Date) {
     const user = principal(req);
     const { apartmentId, limit, offset, segment, view } = parse(reservationPage, req.query);
     const context = await getContext(db, now);
-    const upcoming = Prisma.sql`"status" IN ('pending', 'confirmed') AND "endsAt" > ${context.asOf}::timestamptz`;
+    const upcoming = Prisma.sql`"status" IN ('pending', 'confirmed') AND "endsAt" > ${context.asOf.toISOString()}::timestamptz`;
     const where = segment === 'upcoming' ? upcoming : segment === 'history' ? Prisma.sql`NOT (${upcoming})` : Prisma.sql`TRUE`;
     const order = segment === 'upcoming' ? Prisma.sql`"startsAt" ASC,` : segment === 'history' ? Prisma.sql`"startsAt" DESC,` : Prisma.empty;
     const rows = await db.$queryRaw<(Reservation & Times)[]>`
       SELECT * FROM (${selectBookings(scope(user, apartmentId), context)}) AS bookings
-      WHERE ${where} ORDER BY ${order} id ASC LIMIT ${limit} OFFSET ${offset}
+      WHERE ${where} ORDER BY ${order} id ASC LIMIT ${limit + 1} OFFSET ${offset}
     `;
-    res.json(rows.map((row) => serialize(row, context, user, view)));
+    res.json(pagedRows(res, rows, { limit, offset }).map((row) => serialize(row, context, user, view)));
   });
 
   router.get(item, async (req, res) => {
