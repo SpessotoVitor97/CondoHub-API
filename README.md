@@ -49,6 +49,7 @@ Except `GET /health`, every path starts with `/api/v1`. Only health and login ar
 | `/visitor-policy` | GET | Any authenticated role; allowed visit durations |
 | `/deliveries` | CRUD | Staff/administrators manage; residents read their own unit. Only staff can set `status: "picked_up"` or a pickup timestamp. |
 | `/payments` | CRUD | Staff/administrators manage payment records; residents can only read their own unit's records |
+| `/payments/:id/pay` | POST | **Mock only.** Residents simulate payment of a pending or overdue record for their own apartment. |
 | `/reservations`, `/maintenance` | CRUD | Staff/administrators manage; residents read/create/cancel in their unit and may edit maintenance request content |
 | `/reservation-areas` | GET | Any authenticated role; shared catalog with local opening windows, capacity, price, default party size, and booking options |
 | `/reservations/availability` | GET | Any authenticated role; returns anonymized booked times across apartments for an amenity and date |
@@ -64,8 +65,15 @@ The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-860
 
 - Search apartments with `GET /api/v1/apartments/search?q=marina`. The optional `q` is a case-insensitive substring; omit it to list apartments with `limit` and `offset`.
 - Staff choose an apartment per action: pass `apartmentId` in a unit-scoped create body or as a list filter. Item actions target the record ID; the API never stores a selected apartment for staff.
-- This API does not provide a payment-provider initiation or checkout endpoint. Residents cannot pay by modifying a payment record.
 - Resource lists and apartment search expose `X-Has-More` and, when another page is available within the supported offset range, `X-Next-Offset`. Response bodies remain bare arrays.
+
+### Mock payment checkout
+
+This is a development simulation, not a payment provider. It makes no external calls, accepts no card or banking details, and never charges or moves money. Residents still cannot create, edit, or delete payment records directly.
+
+- Send `POST /api/v1/payments/:id/pay` with `{ "paymentMethod": "pix" }`. The supported methods are `pix`, `credit_card`, and `bank_slip`; all three simulate success by default.
+- An approved checkout returns `200` with the usual payment fields, `status: "paid"`, the server's `paidDate`, `mock: true`, and a `mockTransactionId`. The server stores the authenticated actor. Retrying an already successful checkout returns the original transaction, method and paid time, including during concurrent retries.
+- Send `"mockOutcome": "declined"` alongside the method to simulate a decline. It returns `402 MOCK_PAYMENT_DECLINED` with `mock: true` and leaves the record unchanged. A record that is cancelled or was paid outside mock checkout returns `409 PAYMENT_NOT_PAYABLE`; a missing or out-of-unit record returns `404 PAYMENT_NOT_FOUND`.
 
 ### Reservation contract
 
@@ -85,7 +93,7 @@ The API uses camelCase fields, UUID strings, snake_case enum values, and ISO-860
 - Community-post authors are taken from the signed-in account. The apartment label comes from the resident's own apartment or the selected `apartmentId` for staff/administrators. Legacy `authorName` and `authorApartment` are ignored. Staff/administrators may omit the apartment; those posts are visible only to staff/administrators and have an empty apartment label. Existing unit-scoped visibility is unchanged.
 - Maintenance starts as `reported` with a server timestamp and the signed-in requester; only `reported` and `under_review` can be cancelled. Completed and cancelled requests cannot reopen. The server stamps completion; staff/administrators manage scheduling and other workflow updates. There is no per-unit quota.
 - Deliveries use the server receipt time. A privileged caller may provide `recipientId` for a resident of the apartment or an unambiguous matching `recipientName`; the server selects the sole resident when there is only one. Only staff can pick up a `ready_for_pickup` delivery. The server records the pickup timestamp and preserves it on retry; device timestamps do not override it.
-- Staff/administrators may PATCH a pending or overdue payment with `{ "status": "paid", "paymentMethod": "pix" }` (also `credit_card` or `bank_slip`). The API records the actor and timestamp internally; a retry with the same method keeps the original settlement. A recorded payment cannot be reversed, edited, or deleted through the API. Legacy client `paidDate` is ignored, and creating a record with `status: "paid"` starts it pending. Residents remain read-only.
+- Staff/administrators may PATCH a pending or overdue payment with `{ "status": "paid", "paymentMethod": "pix" }` (also `credit_card` or `bank_slip`). This records status locally without processing money. The API records the actor and timestamp internally; a retry with the same method keeps the original settlement. A recorded payment cannot be reversed, edited, or deleted through the API. Legacy client `paidDate` is ignored, and creating a record with `status: "paid"` starts it pending. Residents may only change payment status through mock checkout.
 - Invalid window/field inputs return HTTP 400 (for example, `VISITOR_INVALID_DURATION`), and invalid transitions return HTTP 409 with a stable `code` (for example, `VISITOR_INVALID_TRANSITION`, `MAINTENANCE_INVALID_TRANSITION`, `DELIVERY_NOT_READY`, or `PAYMENT_ALREADY_RECORDED`).
 
 ### Home, totals, and filtered lists
@@ -95,7 +103,7 @@ Use `GET /home/summary` for the dashboard instead of downloading whole collectio
 - `upcomingItems`: up to two nearest future pending/active visitors, two pending/confirmed reservations whose facility-local end time has not passed, and the earliest future scheduled time on an active maintenance request. The combined list is chronological. Each item has `id`, `kind` (`visitor`, `reservation`, or `maintenance`), `title`, and ISO-8601 `date`; reservations also include `area` for localized display.
 - `pendingDeliveries`: up to two uncollected parcels, newest receipt first. `importantAnnouncement` is the newest Important announcement or `null`; `recentUnreadAnnouncements` contains up to three newest unread announcements. Announcement receipts are personal to the signed-in actor, even when staff switch apartments. Notification reads remain shared by the apartment.
 
-`GET /payments/summary` returns `apartmentId`, `asOf`, `currency` (`BRL`), `outstandingTotalMinor` (integer centavos), `pendingCount`, and `overdueCount`. Home's nested `payments` has the same totals and counts. The balance sums stored `pending` + `overdue` records; the API does not reclassify them based on the due date. `GET /notifications/summary` returns `apartmentId`, `asOf`, and `unreadCount`. Residents cannot request another unit's summary (403); staff and administrators must select an existing unit (400 if missing, 404 if unknown).
+`GET /payments/summary` returns `apartmentId`, `asOf`, `currency` (`BRL`), `outstandingTotalMinor` (integer centavos), `pendingCount`, `overdueCount`, and `paidCount`. Home's nested `payments` has the same totals and counts. The balance sums stored `pending` + `overdue` records; the API does not reclassify them based on the due date. Mock checkout approvals count as paid and do not contribute to the outstanding balance. `GET /notifications/summary` returns `apartmentId`, `asOf`, and `unreadCount`. Residents cannot request another unit's summary (403); staff and administrators must select an existing unit (400 if missing, 404 if unknown).
 
 Opt in to these list queries with the existing `limit`, `offset`, and `view` parameters. Filters run before pagination. With no new query parameters, list ordering stays by ID and responses stay bare arrays.
 Until condo settings are configured, Home and facility-local list filters use `America/Sao_Paulo`, matching the seeded facility time zone.

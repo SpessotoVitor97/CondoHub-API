@@ -30,14 +30,15 @@ export async function summaryApartment(db: Prisma.TransactionClient, user: Princ
 
 export async function paymentTotals(db: Prisma.TransactionClient, apartmentId: string) {
   const groups = await db.payment.groupBy({
-    by: ['status'], where: { apartmentId, status: { in: outstandingPayments } },
+    by: ['status'], where: { apartmentId, status: { in: [...outstandingPayments, PaymentStatus.paid] } },
     _count: { _all: true }, _sum: { amount: true },
   });
   const counts = Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
-  const balance = groups.reduce((total, group) => total.plus(group._sum.amount ?? 0), new Prisma.Decimal(0));
+  const balance = groups.filter(({ status }) => status !== PaymentStatus.paid)
+    .reduce((total, group) => total.plus(group._sum.amount ?? 0), new Prisma.Decimal(0));
   return {
     currency: 'BRL', outstandingTotalMinor: balance.times(100).toNumber(),
-    pendingCount: counts.pending ?? 0, overdueCount: counts.overdue ?? 0,
+    pendingCount: counts.pending ?? 0, overdueCount: counts.overdue ?? 0, paidCount: counts.paid ?? 0,
   };
 }
 

@@ -239,6 +239,7 @@ model Payment {
   status         PaymentStatus @default(pending)
   paymentMethod  PaymentMethod?
   recordedById   String? @db.Uuid
+  mockTransactionId String?
   apartmentId    String @db.Uuid
   apartment      Apartment @relation(fields: [apartmentId], references: [id], onDelete: Restrict)
 

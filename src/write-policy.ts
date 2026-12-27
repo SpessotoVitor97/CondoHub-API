@@ -7,7 +7,7 @@ const hour = 3_600_000;
 export const durationHours = [1, 2, 4, 8, 12, 24];
 export const liveVisitorStatuses = [VisitorStatus.pending, VisitorStatus.active];
 const canCancelMaintenance = [MaintenanceStatus.reported, MaintenanceStatus.under_review];
-const unsettledPayments = [PaymentStatus.pending, PaymentStatus.overdue];
+export const unsettledPayments: PaymentStatus[] = [PaymentStatus.pending, PaymentStatus.overdue];
 
 function has(statuses: string[], status: unknown) {
   return typeof status === 'string' && statuses.includes(status);
